@@ -50,55 +50,56 @@ export const AccountBalanceGrid: React.FC<AccountBalanceGridProps> = ({
     <div className="space-y-4">
       {/* Net Worth & Assets Summary */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        <div className="rounded-2xl border border-slate-800 bg-[#111827] p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-400">Net worth</span>
-            <Vault className="h-4 w-4 text-blue-400" aria-hidden="true" />
+        <div className="rounded-2xl border border-slate-800 bg-[#111827] p-4 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-400 truncate">Net worth</span>
+            <Vault className="h-4 w-4 text-blue-400 shrink-0" aria-hidden="true" />
           </div>
-          <div className="mt-2">
+          <div className="mt-2 min-w-0">
             <span
-              className={`text-2xl sm:text-3xl font-bold tracking-tight font-mono tabular-nums ${
+              className={`block text-xl sm:text-2xl font-bold tracking-tight font-mono tabular-nums truncate ${
                 summary.netWorth >= 0 ? "text-white" : "text-rose-400"
               }`}
             >
               {formatCurrency(summary.netWorth, currency)}
             </span>
           </div>
-          <p className="mt-1 text-xs text-slate-400">
+          <p className="mt-1 text-xs text-slate-400 truncate">
             Assets minus active credit balances
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-800 bg-[#111827] p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-400">Total assets</span>
-            <span className="text-xs text-slate-400 tabular-nums">
+        <div className="rounded-2xl border border-slate-800 bg-[#111827] p-4 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-400 truncate">Total assets</span>
+            <span className="text-xs text-slate-400 tabular-nums shrink-0">
               {accounts.filter((a) => a.type !== "CREDIT_CARD").length} accounts
             </span>
           </div>
-          <div className="mt-2">
-            <span className="text-2xl sm:text-3xl font-bold tracking-tight text-emerald-400 font-mono tabular-nums">
+          <div className="mt-2 min-w-0">
+            <span className="block text-xl sm:text-2xl font-bold tracking-tight text-emerald-400 font-mono tabular-nums truncate">
               {formatCurrency(summary.totalAssets, currency)}
             </span>
           </div>
-          <p className="mt-1 text-xs text-slate-400">
+          <p className="mt-1 text-xs text-slate-400 truncate">
             Cash, bank accounts, and e-wallets
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-800 bg-[#111827] p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-400">Credit & liabilities</span>
-            <span className="text-xs text-slate-400 tabular-nums">
-              {accounts.filter((a) => a.type === "CREDIT_CARD").length} cards
+        <div className="rounded-2xl border border-slate-800 bg-[#111827] p-4 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-400 truncate">Credit & liabilities</span>
+            <span className="text-xs text-slate-400 tabular-nums shrink-0">
+              {accounts.filter((a) => a.type === "CREDIT_CARD").length}{" "}
+              {accounts.filter((a) => a.type === "CREDIT_CARD").length === 1 ? "card" : "cards"}
             </span>
           </div>
-          <div className="mt-2">
-            <span className="text-2xl sm:text-3xl font-bold tracking-tight text-rose-400 font-mono tabular-nums">
+          <div className="mt-2 min-w-0">
+            <span className="block text-xl sm:text-2xl font-bold tracking-tight text-rose-400 font-mono tabular-nums truncate">
               {formatCurrency(summary.totalLiabilities, currency)}
             </span>
           </div>
-          <p className="mt-1 text-xs text-slate-400">
+          <p className="mt-1 text-xs text-slate-400 truncate">
             Credit cards and outstanding balances
           </p>
         </div>

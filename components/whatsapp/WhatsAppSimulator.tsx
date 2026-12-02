@@ -117,7 +117,8 @@ interface ChatMessage {
     | "CLARIFICATION"
     | "CANCELLED"
     | "UPDATED"
-    | "RECONCILIATION_REPORT";
+    | "RECONCILIATION_REPORT"
+    | "DATA_QUERY_REPORT";
   timestamp: string;
 }
 
@@ -135,8 +136,7 @@ export const WhatsAppSimulator: React.FC<WhatsAppSimulatorProps> = ({
       id: "welcome-1",
       sender: "bot",
       type: "text",
-      text: "👋 Hi! I'm your IV4N6Hub Financial & Life Assistant on WhatsApp.\n\nHere is what you can tell me:\n• 💰 Expense: 'Spent 25 on fuel with cash' or '吃了午餐25块'\n• 📎 Bank Statement: Click 📎 to upload bank PDF or screenshot for auto-reconciliation & missing check!\n• 📋 Task: 'Remind me to buy groceries tomorrow' or '提醒我明天买菜'\n• 📝 Note: 'Note: door passcode is 8842' or '记一下：门禁密码是8842'\n• 💬 Missing details? Tell me what you did, and I'll follow up with questions!",
-      uploadStatus: "SAVED",
+      text: "👋 Hi! I'm your IV4N6Hub Financial & Life Assistant.\n\nHere is what you can tell me or paste (`Ctrl+V`):\n• 💰 Expense / Transfer: '吃午餐25块现金' or '从 Maybank 转 200 到 TNG'\n• 📊 Data Query: '我这个月总共花了多少钱？' or '目前各个账户余额多少？'\n• 📎 Receipt / Statement / CSV: Click 📎 or press `Ctrl+V` to paste any receipt photo, bank PDF, or CSV!\n• 📋 Task / Note: '提醒我明天买菜' or '记一下：门禁密码是8842'",
       timestamp: "12:00 PM",
     },
   ]);
@@ -171,13 +171,15 @@ export const WhatsAppSimulator: React.FC<WhatsAppSimulatorProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const isCancelledRef = useRef<boolean>(false);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
-  const chatBottomRef = useRef<HTMLDivElement | null>(null);
+  const chatContainerRef = useRef<HTMLDivElement | null>(null);
   // Always-current ref so callbacks read latest messages without stale closure
   const messagesRef = useRef<ChatMessage[]>(messages);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
 
   useEffect(() => {
-    chatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (chatContainerRef.current) {
+      chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
+    }
   }, [messages, isProcessing]);
 
   const formatDuration = (seconds: number) => {
@@ -345,6 +347,26 @@ export const WhatsAppSimulator: React.FC<WhatsAppSimulatorProps> = ({
 
     // Clear input so same file can be re-selected
     e.target.value = "";
+    await processUploadedFile(file);
+  };
+
+  const handleClipboardPaste = async (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.type.startsWith("image/") || item.type === "application/pdf") {
+        e.preventDefault();
+        const file = item.getAsFile();
+        if (file) {
+          await processUploadedFile(file);
+          return;
+        }
+      }
+    }
+  };
+
+  const processUploadedFile = async (file: File) => {
 
     const fileSizeStr =
       file.size > 1024 * 1024
@@ -427,7 +449,54 @@ export const WhatsAppSimulator: React.FC<WhatsAppSimulatorProps> = ({
           return;
         }
 
-        if (data.success && data.statement) {
+        if (data.success && data.docType === "RECEIPT_SINGLE" && data.receipt) {
+          const r = data.receipt;
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: String(Date.now() + 1),
+              sender: "bot",
+              type: "text",
+              text: data.message || `🧾 已扫描小票并入账：${r.merchant}`,
+              transactionId: data.transaction?.id,
+              parsedData: {
+                amount: r.totalAmount,
+                category: r.category,
+                description: r.merchant,
+                currency: r.currency || currency,
+                type: "EXPENSE",
+              },
+              uploadStatus: "SAVED",
+              timestamp: now,
+            },
+          ]);
+          if (onExpenseLogged) onExpenseLogged();
+        } else if (data.success && data.docType === "TODO_OR_NOTE") {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: String(Date.now() + 1),
+              sender: "bot",
+              type: "text",
+              text: data.message || "📝 已从图片/文件提取笔记与待办！",
+              noteId: data.note?.id,
+              todoId: data.todos?.[0]?.id,
+              parsedData: {
+                amount: 0,
+                category: data.todos?.length > 0 ? "Tasks" : "Notes",
+                description: data.note?.title || data.todos?.[0]?.title || "文件识别",
+                currency,
+                type: data.todos?.length > 0 ? "TODO" : "NOTE",
+                todoTitle: data.todos?.[0]?.title,
+                noteTitle: data.note?.title,
+                noteContent: data.note?.content,
+              },
+              uploadStatus: data.todos?.length > 0 ? "TODO_SAVED" : "NOTE_SAVED",
+              timestamp: now,
+            },
+          ]);
+          if (onExpenseLogged) onExpenseLogged();
+        } else if (data.success && data.statement) {
           const s = data.summary;
           const botReportText = `📊 账单核对完成！为您比对了 ${s.totalStatementTransactions} 笔交易记录：\n🟢 已匹配一致：${s.matchedCount} 笔\n🟡 发现金额差异：${s.discrepancyCount} 笔\n🔵 发现漏记账：${s.missingCount} 笔\n❓ 需向您确认：${s.ambiguousCount} 笔`;
 
@@ -871,6 +940,22 @@ export const WhatsAppSimulator: React.FC<WhatsAppSimulatorProps> = ({
         ]);
         if (onExpenseLogged) onExpenseLogged();
       }
+      // 0.2. Data Query / Analytics Intent
+      else if (data.intent === "DATA_QUERY" || parsed.intent === "DATA_QUERY") {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: String(Date.now() + 1),
+            sender: "bot",
+            type: "text",
+            text: data.message || parsed.replyMessage || "📊 已为您查询相关数据。",
+            intent: "DATA_QUERY",
+            transcript: parsed.transcript,
+            uploadStatus: "DATA_QUERY_REPORT",
+            timestamp,
+          },
+        ]);
+      }
       // 0.5. Update Transaction Intent / Enrichment of Recent Record
       else if (data.intent === "UPDATE_TRANSACTION" || data.isUpdate) {
         setMessages((prev) => [
@@ -1104,7 +1189,8 @@ export const WhatsAppSimulator: React.FC<WhatsAppSimulatorProps> = ({
   };
 
   const quickSamples = [
-    "🍔 Lunch with colleagues 18.50 with cash",
+    "📊 我这个月总共花了多少钱？各分类明细是什么？ (AI查账统计)",
+    "💳 目前我各个账户的余额还有多少？ (查资产余额)",
     "🍜 吃午餐花了 15 块半 (餐饮美食)",
     "⛽ 用现金打油 50 块 (车汽油费)",
     "🍢 深夜吃宵夜 35 块 (宵夜/美食)",
@@ -1147,7 +1233,10 @@ export const WhatsAppSimulator: React.FC<WhatsAppSimulatorProps> = ({
         </div>
 
         {/* WhatsApp Chat Conversation Area */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden p-3.5 sm:p-4 space-y-3 bg-[#0b141a] bg-opacity-95 min-w-0">
+        <div
+          ref={chatContainerRef}
+          className="flex-1 overflow-y-auto overflow-x-hidden p-3.5 sm:p-4 space-y-3 bg-[#0b141a] bg-opacity-95 min-w-0"
+        >
           {messages.map((msg) => {
             const isUser = msg.sender === "user";
             const meta = msg.parsedData ? getCategoryMeta(msg.parsedData.category) : null;
@@ -1882,7 +1971,9 @@ export const WhatsAppSimulator: React.FC<WhatsAppSimulatorProps> = ({
                     msg.uploadStatus !== "UPDATED" &&
                     msg.uploadStatus !== "RECONCILIATION_REPORT" && (
                       <>
-                        <p className="whitespace-pre-wrap leading-relaxed break-words [overflow-wrap:anywhere] [word-break:break-word]">{msg.text}</p>
+                        <p className="whitespace-pre-wrap leading-relaxed break-words [overflow-wrap:anywhere] [word-break:break-word]">
+                          {msg.text.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/^###\s+/gm, "📌 ")}
+                        </p>
                         <div className="mt-1 flex items-center justify-end text-[10px] text-slate-400">
                           <span>{msg.timestamp}</span>
                         </div>
@@ -1899,8 +1990,6 @@ export const WhatsAppSimulator: React.FC<WhatsAppSimulatorProps> = ({
               <span>{processingStep}</span>
             </div>
           )}
-
-          <div ref={chatBottomRef} />
         </div>
 
         {/* Voice Recording Active Overlay */}
@@ -1948,11 +2037,11 @@ export const WhatsAppSimulator: React.FC<WhatsAppSimulatorProps> = ({
           </div>
         )}
 
-        {/* Hidden File Input for Statement Upload */}
+        {/* Hidden File Input for Universal File/Image/Statement Upload */}
         <input
           type="file"
           ref={fileInputRef}
-          accept="application/pdf,image/png,image/jpeg,image/webp"
+          accept="application/pdf,image/png,image/jpeg,image/webp,text/csv,text/plain,.csv,.txt,.json"
           onChange={handleFileSelect}
           className="hidden"
         />
@@ -1995,11 +2084,12 @@ export const WhatsAppSimulator: React.FC<WhatsAppSimulatorProps> = ({
                 ? `💬 请输入说明（例如：还朋友钱 / 聚餐分账 / 晚餐）...`
                 : isRecording
                 ? "Recording voice... Click Cancel or Send"
-                : "输入记账（如：打油50、宵夜35），或点 📎 上传账单..."
+                : "输入记账/查账/转账，或直接 Ctrl+V 粘贴截图 / 点 📎 上传..."
             }
             disabled={isRecording || isProcessing}
             value={inputMessage}
             onChange={(e) => setInputMessage(e.target.value)}
+            onPaste={handleClipboardPaste}
             onKeyDown={(e) => e.key === "Enter" && handleSendText()}
             className="flex-1 rounded-xl bg-[#2a3942] px-4 py-2.5 text-xs text-white placeholder-slate-400 outline-none focus:ring-1 focus:ring-emerald-500 min-w-0"
           />

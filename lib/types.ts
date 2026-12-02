@@ -146,7 +146,8 @@ export type SmartIntentType =
   | "NOTE"
   | "CLARIFICATION"
   | "CANCEL"
-  | "UPDATE_TRANSACTION";
+  | "UPDATE_TRANSACTION"
+  | "DATA_QUERY";
 
 export interface ConversationMessage {
   role: "user" | "assistant";
@@ -198,6 +199,8 @@ export interface AIParsedExpense {
   reasoning?: string;
   accountId?: string | null;
   accountName?: string | null;
+  toAccountId?: string | null;
+  toAccountName?: string | null;
   replyMessage?: string;
   intent?: SmartIntentType;
   isUpdate?: boolean;

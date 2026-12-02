@@ -83,6 +83,29 @@ function FinanceDashboardContent() {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [modalInitialType, setModalInitialType] = useState<TransactionType>("EXPENSE");
   const [isRecurringModalOpen, setIsRecurringModalOpen] = useState(false);
+  const [aiAdvice, setAiAdvice] = useState<string | null>(null);
+  const [aiAdviceLoading, setAiAdviceLoading] = useState(false);
+
+  const handleGenerateAiAdvice = async () => {
+    setAiAdviceLoading(true);
+    try {
+      const res = await fetch("/api/ai/parse", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: "请帮我查询并诊断本月的财务收支情况、分类支出占比和账户余额，并给出3条简短实用的理财省钱建议",
+          defaultCurrency: currency,
+          autoSave: false,
+        }),
+      });
+      const data = await res.json();
+      setAiAdvice(data.message || data.parsed?.replyMessage || "已完成财务分析。");
+    } catch (e: any) {
+      setAiAdvice(`生成诊断失败: ${e.message}`);
+    } finally {
+      setAiAdviceLoading(false);
+    }
+  };
 
   const currentYearMonth = format(currentDate, "yyyy-MM");
   const currentYear = currentDate.getFullYear();
@@ -161,7 +184,11 @@ function FinanceDashboardContent() {
       fetchData();
     };
     window.addEventListener("iv4n6hub:refresh", onGlobalRefresh);
-    return () => window.removeEventListener("iv4n6hub:refresh", onGlobalRefresh);
+    window.addEventListener("iv4n6-data-updated", onGlobalRefresh);
+    return () => {
+      window.removeEventListener("iv4n6hub:refresh", onGlobalRefresh);
+      window.removeEventListener("iv4n6-data-updated", onGlobalRefresh);
+    };
   }, [fetchData]);
 
   const handleViewChange = (nextView: "monthly" | "yearly") => {
@@ -215,6 +242,28 @@ function FinanceDashboardContent() {
             <RefreshCw className="h-3.5 w-3.5" />
             <span>Retry</span>
           </button>
+        </div>
+      )}
+
+      {/* AI Monthly Financial Diagnosis Expandable Card */}
+      {aiAdvice && (
+        <div className="rounded-2xl border border-amber-500/40 bg-[#111827] p-5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-amber-300">
+              AI Monthly Financial Diagnosis
+            </span>
+            <button
+              type="button"
+              onClick={() => setAiAdvice(null)}
+              aria-label="Dismiss AI diagnosis"
+              className="text-xs text-slate-400 hover:text-white px-2 py-0.5 rounded bg-slate-800"
+            >
+              Close
+            </button>
+          </div>
+          <div className="text-xs text-slate-200 whitespace-pre-wrap leading-relaxed pt-1">
+            {aiAdvice.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/^###\s+/gm, "")}
+          </div>
         </div>
       )}
 
@@ -287,7 +336,16 @@ function FinanceDashboardContent() {
             </button>
           </div>
 
-          {/* Subscriptions & Transfer */}
+          {/* AI Diagnosis, Subscriptions & Transfer */}
+          <button
+            type="button"
+            onClick={handleGenerateAiAdvice}
+            disabled={aiAdviceLoading}
+            className="flex items-center gap-1.5 rounded-xl bg-[#111827] hover:bg-slate-800 border border-slate-800 px-3 py-2 text-xs font-semibold text-amber-300 transition-colors active:scale-95 disabled:opacity-50"
+          >
+            <span>{aiAdviceLoading ? "Analyzing..." : "AI Insights"}</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setIsRecurringModalOpen(true)}

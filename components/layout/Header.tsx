@@ -17,6 +17,7 @@ import {
   Monitor,
   Grid,
   Settings,
+  Command,
 } from "lucide-react";
 
 interface HeaderProps {
@@ -93,6 +94,7 @@ export const Header: React.FC<HeaderProps> = ({
     { name: "Transactions Ledger", path: "/transactions", icon: Receipt },
     { name: "Notes & Smart Tasks", path: "/notes", icon: StickyNote },
     { name: "WhatsApp AI Hub", path: "/whatsapp-hub", icon: MessageSquare },
+    { name: "File Studio (Word/PDF)", path: "/file-studio", icon: Receipt },
     { name: "PC & System Monitor", path: "/system-monitor", icon: Monitor },
     { name: "Modular Apps", path: "/modules", icon: Grid },
     { name: "Settings", path: "/settings", icon: Settings },
@@ -130,6 +132,20 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+          {/* Quick AI Command Palette Trigger (Ctrl+K) */}
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent("iv4n6-open-ai-bar"))}
+            aria-label="Open AI quick command (Ctrl+K)"
+            title="AI Quick Assistant (Ctrl+K)"
+            className="hidden sm:flex items-center gap-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-800 px-2.5 py-1.5 text-xs font-semibold transition-colors active:scale-95 cursor-pointer"
+          >
+            <Command className="h-3.5 w-3.5 text-blue-400" aria-hidden="true" />
+            <span>AI</span>
+            <kbd className="hidden md:inline-block rounded bg-slate-950 px-1 py-0.5 text-[10px] font-mono text-slate-400 border border-slate-800">
+              Ctrl+K
+            </kbd>
+          </button>
           {/* Currency Switcher */}
           <div className="flex items-center gap-1 rounded-lg bg-slate-900 px-1.5 py-1 border border-slate-800 shrink-0">
             <Coins className="hidden sm:block ml-0.5 h-3.5 w-3.5 text-slate-400 shrink-0" aria-hidden="true" />

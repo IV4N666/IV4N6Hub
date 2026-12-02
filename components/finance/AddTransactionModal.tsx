@@ -101,12 +101,10 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
+  const processImageFile = (file: File) => {
     setError(null);
     setOcrLoading(true);
+    setEntryMode("OCR");
 
     const reader = new FileReader();
     reader.onload = async () => {
@@ -142,6 +140,27 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    processImageFile(file);
+  };
+
+  const handleModalPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type.startsWith("image/")) {
+        const file = items[i].getAsFile();
+        if (file) {
+          e.preventDefault();
+          processImageFile(file);
+          return;
+        }
+      }
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -219,6 +238,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="add-tx-modal-title"
+      onPaste={handleModalPaste}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
     >
       <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-[#111827] p-5 sm:p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
@@ -306,7 +326,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                 </div>
                 <div>
                   <p className="text-sm font-semibold text-white">
-                    {ocrLoading ? "Analyzing receipt..." : "Upload or capture receipt photo"}
+                    {ocrLoading ? "Analyzing receipt..." : "Upload, capture, or Ctrl+V paste receipt photo"}
                   </p>
                   <p className="mt-1 text-xs text-slate-400">
                     Supports JPG and PNG receipts, bills, and invoices
