@@ -1,23 +1,15 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import Link from "next/link";
+import React, { useState, useEffect, useCallback, Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
-  Calendar,
   ChevronLeft,
   ChevronRight,
-  TrendingDown,
-  TrendingUp,
-  Sparkles,
-  MessageSquare,
-  Mic,
   PlusCircle,
-  BarChart3,
-  SlidersHorizontal,
   ArrowRightLeft,
   Repeat,
-  Download,
-  Vault,
+  AlertTriangle,
+  RefreshCw,
 } from "lucide-react";
 import {
   MonthlyStats,
@@ -35,11 +27,44 @@ import { DashboardTasksAndNotes } from "@/components/finance/DashboardTasksAndNo
 import { AddTransactionModal } from "@/components/finance/AddTransactionModal";
 import { AccountBalanceGrid } from "@/components/finance/AccountBalanceGrid";
 import { RecurringBillsModal } from "@/components/finance/RecurringBillsModal";
-import { format, subMonths, addMonths } from "date-fns";
+import { format, subMonths, addMonths, isValid, parse } from "date-fns";
 
-export default function FinanceDashboard() {
-  const [viewMode, setViewMode] = useState<"monthly" | "yearly">("monthly");
-  const [currentDate, setCurrentDate] = useState<Date>(new Date());
+function DashboardSkeleton() {
+  return (
+    <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto" aria-busy="true" aria-label="Loading financial dashboard">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        {[1, 2, 3].map((n) => (
+          <div key={n} className="h-28 rounded-2xl border border-slate-800 bg-[#111827] animate-pulse" />
+        ))}
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {[1, 2, 3, 4].map((n) => (
+          <div key={n} className="h-28 rounded-2xl border border-slate-800 bg-[#111827] animate-pulse" />
+        ))}
+      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="h-80 lg:col-span-5 rounded-2xl border border-slate-800 bg-[#111827] animate-pulse" />
+        <div className="h-80 lg:col-span-7 rounded-2xl border border-slate-800 bg-[#111827] animate-pulse" />
+      </div>
+    </div>
+  );
+}
+
+function FinanceDashboardContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
+  const initialView: "monthly" | "yearly" =
+    searchParams.get("view") === "yearly" ? "yearly" : "monthly";
+  const paramMonth = searchParams.get("month");
+  const parsedParamDate = paramMonth
+    ? parse(paramMonth, "yyyy-MM", new Date())
+    : null;
+  const initialDate =
+    parsedParamDate && isValid(parsedParamDate) ? parsedParamDate : new Date();
+
+  const [viewMode, setViewMode] = useState<"monthly" | "yearly">(initialView);
+  const [currentDate, setCurrentDate] = useState<Date>(initialDate);
   const [currency, setCurrency] = useState("MYR");
   const [monthlyStats, setMonthlyStats] = useState<MonthlyStats | null>(null);
   const [yearlyStats, setYearlyStats] = useState<YearlyStats | null>(null);
@@ -52,6 +77,7 @@ export default function FinanceDashboard() {
     netWorth: 0,
   });
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
 
   // Modals
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -61,250 +87,288 @@ export default function FinanceDashboard() {
   const currentYearMonth = format(currentDate, "yyyy-MM");
   const currentYear = currentDate.getFullYear();
 
-  const fetchData = async () => {
+  const syncUrlParams = useCallback(
+    (nextView: "monthly" | "yearly", nextDate: Date) => {
+      const params = new URLSearchParams(searchParams.toString());
+      params.set("view", nextView);
+      params.set("month", format(nextDate, "yyyy-MM"));
+      router.replace(`/finance?${params.toString()}`, { scroll: false });
+    },
+    [router, searchParams]
+  );
+
+  const fetchData = useCallback(async () => {
     try {
       setLoading(true);
+      setFetchError(null);
       const [statsRes, txRes, accRes] = await Promise.all([
         fetch(`/api/finance/stats?month=${currentYearMonth}&year=${currentYear}`),
         fetch(`/api/finance/transactions?limit=20`),
         fetch(`/api/finance/accounts`),
       ]);
 
-      const statsData = await statsRes.json();
-      const txData = await txRes.json();
-      const accData = await accRes.json();
+      const [statsData, txData, accData] = await Promise.all([
+        statsRes.json().catch(() => ({ success: false, error: `HTTP ${statsRes.status}` })),
+        txRes.json().catch(() => ({ success: false, error: `HTTP ${txRes.status}` })),
+        accRes.json().catch(() => ({ success: false, error: `HTTP ${accRes.status}` })),
+      ]);
 
-      if (statsData.success) {
+      const errors: string[] = [];
+
+      if (statsRes.ok && statsData.success) {
         setMonthlyStats(statsData.monthly);
         setYearlyStats(statsData.yearly);
         setBudgets(statsData.budgets || []);
         if (statsData.config?.defaultCurrency) {
           setCurrency(statsData.config.defaultCurrency);
         }
+      } else {
+        errors.push(statsData.error || "Failed to load financial statistics.");
       }
 
-      if (txData.success) {
+      if (txRes.ok && txData.success) {
         setTransactions(txData.transactions || []);
+      } else {
+        errors.push(txData.error || "Failed to load recent transactions.");
       }
 
-      if (accData.success) {
+      if (accRes.ok && accData.success) {
         setAccounts(accData.accounts || []);
         if (accData.summary) {
           setAccountSummary(accData.summary);
         }
+      } else {
+        errors.push(accData.error || "Failed to load account balances.");
       }
-    } catch (err) {
+
+      if (errors.length > 0) {
+        setFetchError(errors[0]);
+      }
+    } catch (err: any) {
       console.error("Failed to load dashboard data:", err);
+      setFetchError(err?.message || "Unable to reach the server. Check your connection and try again.");
     } finally {
       setLoading(false);
     }
-  };
+  }, [currentYearMonth, currentYear]);
 
   useEffect(() => {
     fetchData();
-  }, [currentYearMonth, currentYear]);
+  }, [fetchData]);
 
-  const handlePrevMonth = () => setCurrentDate((d) => subMonths(d, 1));
-  const handleNextMonth = () => setCurrentDate((d) => addMonths(d, 1));
+  useEffect(() => {
+    const onGlobalRefresh = () => {
+      fetchData();
+    };
+    window.addEventListener("iv4n6hub:refresh", onGlobalRefresh);
+    return () => window.removeEventListener("iv4n6hub:refresh", onGlobalRefresh);
+  }, [fetchData]);
 
-  const handlePrevYear = () => {
-    setCurrentDate((d) => new Date(d.getFullYear() - 1, d.getMonth(), 1));
+  const handleViewChange = (nextView: "monthly" | "yearly") => {
+    setViewMode(nextView);
+    syncUrlParams(nextView, currentDate);
   };
-  const handleNextYear = () => {
-    setCurrentDate((d) => new Date(d.getFullYear() + 1, d.getMonth(), 1));
+
+  const handleDateChange = (nextDate: Date) => {
+    setCurrentDate(nextDate);
+    syncUrlParams(viewMode, nextDate);
   };
+
+  const handlePrevMonth = () => handleDateChange(subMonths(currentDate, 1));
+  const handleNextMonth = () => handleDateChange(addMonths(currentDate, 1));
+  const handlePrevYear = () =>
+    handleDateChange(new Date(currentDate.getFullYear() - 1, currentDate.getMonth(), 1));
+  const handleNextYear = () =>
+    handleDateChange(new Date(currentDate.getFullYear() + 1, currentDate.getMonth(), 1));
 
   const handleOpenModal = (type: TransactionType = "EXPENSE") => {
     setModalInitialType(type);
     setIsAddModalOpen(true);
   };
 
-  const handleExportBackup = () => {
-    window.open("/api/finance/backup?format=csv", "_blank");
-  };
-
-  if (loading && !monthlyStats) {
-    return (
-      <div className="flex h-96 items-center justify-center">
-        <div className="flex flex-col items-center gap-3">
-          <div className="h-8 w-8 animate-spin rounded-full border-4 border-blue-500 border-t-transparent" />
-          <p className="text-xs text-slate-400">Loading Financial Dashboard...</p>
-        </div>
-      </div>
-    );
+  if (loading && !monthlyStats && !fetchError) {
+    return <DashboardSkeleton />;
   }
+
+  const hasLoadedData = Boolean(monthlyStats && yearlyStats);
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto">
-      {/* WhatsApp Voice & Text AI Quick Banner */}
-      <div className="relative overflow-hidden rounded-2xl border border-emerald-500/30 bg-gradient-to-r from-emerald-950/50 via-slate-900/80 to-blue-950/40 p-4 sm:p-5 shadow-lg">
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/40">
-              <Mic className="h-6 w-6" />
-            </div>
+      {/* Inline Error Banner (never silently show RM 0.00 or empty state on failure) */}
+      {fetchError && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-rose-500/40 bg-rose-950/40 p-4 text-xs text-rose-200"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
             <div>
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-bold text-white">
-                  WhatsApp Voice & Text Expense Sync
-                </span>
-                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                  Active
-                </span>
-              </div>
-              <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
-                Send voice notes or text messages anytime on WhatsApp. AI automatically extracts amount & updates accounts.
-              </p>
+              <p className="font-semibold text-rose-100">Could not load financial data</p>
+              <p className="mt-0.5 text-rose-300/90 break-words">{fetchError}</p>
             </div>
           </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setIsRecurringModalOpen(true)}
-              className="flex items-center gap-1.5 rounded-xl bg-purple-600/30 hover:bg-purple-600/50 border border-purple-500/40 px-3.5 py-2 text-xs font-bold text-purple-200 transition-all active:scale-95 shrink-0"
-            >
-              <Repeat className="h-4 w-4 text-purple-400" />
-              <span>Subscriptions</span>
-            </button>
-
-            <Link
-              href="/whatsapp-hub"
-              className="flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-emerald-600/25 transition-all active:scale-95 shrink-0"
-            >
-              <MessageSquare className="h-4 w-4" />
-              <span>WhatsApp Hub</span>
-            </Link>
-          </div>
+          <button
+            type="button"
+            onClick={fetchData}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 px-3.5 py-2 text-xs font-semibold text-white transition-colors shrink-0"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Retry</span>
+          </button>
         </div>
-      </div>
+      )}
 
-      {/* Multi-Account Balances & Net Worth (ezBookkeeping style) */}
-      <AccountBalanceGrid
-        accounts={accounts}
-        summary={accountSummary}
-        currency={currency}
-        onOpenTransferModal={() => handleOpenModal("TRANSFER")}
-        onRefresh={fetchData}
-      />
-
-      {/* Control Bar: View Mode & Date Switchers */}
+      {/* Control Bar: Period & Primary Actions */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-800 pb-5">
         <div>
           <h2 className="text-2xl font-bold tracking-tight text-white">
             Financial Overview
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            Real-time monthly & yearly spending analysis, cashflow, and budget targets
+            {viewMode === "monthly"
+              ? `${format(currentDate, "MMMM yyyy")} spending, income, and budgets`
+              : `${currentYear} annual cashflow and category totals`}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           {/* Monthly / Yearly Switcher */}
-          <div className="flex rounded-xl bg-slate-900 border border-slate-800 p-1 text-xs">
+          <div className="flex rounded-xl bg-[#111827] border border-slate-800 p-1 text-xs">
             <button
-              onClick={() => setViewMode("monthly")}
-              className={`rounded-lg px-3.5 py-1.5 font-bold transition-all ${
+              type="button"
+              onClick={() => handleViewChange("monthly")}
+              aria-pressed={viewMode === "monthly"}
+              className={`rounded-lg px-3 py-1.5 font-semibold transition-colors ${
                 viewMode === "monthly"
-                  ? "bg-blue-600 text-white shadow-md"
+                  ? "bg-blue-600 text-white"
                   : "text-slate-400 hover:text-white"
               }`}
             >
-              Monthly View
+              Monthly
             </button>
             <button
-              onClick={() => setViewMode("yearly")}
-              className={`rounded-lg px-3.5 py-1.5 font-bold transition-all ${
+              type="button"
+              onClick={() => handleViewChange("yearly")}
+              aria-pressed={viewMode === "yearly"}
+              className={`rounded-lg px-3 py-1.5 font-semibold transition-colors ${
                 viewMode === "yearly"
-                  ? "bg-blue-600 text-white shadow-md"
+                  ? "bg-blue-600 text-white"
                   : "text-slate-400 hover:text-white"
               }`}
             >
-              Yearly View
+              Yearly
             </button>
           </div>
 
           {/* Date Selector */}
-          <div className="flex items-center rounded-xl bg-slate-900 border border-slate-800 px-2 py-1 text-xs text-slate-200">
+          <div className="flex items-center rounded-xl bg-[#111827] border border-slate-800 px-1.5 py-1 text-xs text-slate-200">
             <button
+              type="button"
               onClick={viewMode === "monthly" ? handlePrevMonth : handlePrevYear}
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
+              aria-label={viewMode === "monthly" ? "Previous month" : "Previous year"}
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
 
-            <span className="px-3 font-semibold min-w-[120px] text-center">
+            <span className="px-2.5 font-semibold min-w-[112px] text-center tabular-nums">
               {viewMode === "monthly"
                 ? format(currentDate, "MMMM yyyy")
-                : `Year ${currentYear}`}
+                : `${currentYear}`}
             </span>
 
             <button
+              type="button"
               onClick={viewMode === "monthly" ? handleNextMonth : handleNextYear}
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
+              aria-label={viewMode === "monthly" ? "Next month" : "Next year"}
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
             >
               <ChevronRight className="h-4 w-4" />
             </button>
           </div>
 
-          {/* Quick Transfer & Add Buttons */}
+          {/* Subscriptions & Transfer */}
           <button
+            type="button"
+            onClick={() => setIsRecurringModalOpen(true)}
+            className="flex items-center gap-1.5 rounded-xl bg-[#111827] hover:bg-slate-800 border border-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 transition-colors active:scale-95"
+          >
+            <Repeat className="h-3.5 w-3.5 text-slate-400" />
+            <span>Bills</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => handleOpenModal("TRANSFER")}
-            className="flex items-center gap-1.5 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/40 px-3 py-2 text-xs font-bold text-indigo-200 transition-all active:scale-95"
+            className="flex items-center gap-1.5 rounded-xl bg-[#111827] hover:bg-slate-800 border border-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 transition-colors active:scale-95"
             title="Transfer between accounts"
           >
-            <ArrowRightLeft className="h-3.5 w-3.5" />
+            <ArrowRightLeft className="h-3.5 w-3.5 text-slate-400" />
             <span>Transfer</span>
           </button>
 
           <button
+            type="button"
             onClick={() => handleOpenModal("EXPENSE")}
-            className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-blue-500/25 transition-all active:scale-95"
+            className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 px-3.5 py-2 text-xs font-semibold text-white transition-colors active:scale-95 md:hidden"
           >
             <PlusCircle className="h-3.5 w-3.5" />
-            <span>+ Record</span>
+            <span>Record</span>
           </button>
         </div>
       </div>
 
-      {/* Metric Cards (Monthly & Yearly calculations) */}
-      {monthlyStats && yearlyStats && (
-        <MetricCards
-          monthly={monthlyStats}
-          yearly={yearlyStats}
-          currency={currency}
-          viewMode={viewMode}
-        />
+      {/* Only render financial totals & lists when data succeeded or already loaded */}
+      {(hasLoadedData || !fetchError) && (
+        <>
+          {/* Multi-Account Balances & Net Worth */}
+          <AccountBalanceGrid
+            accounts={accounts}
+            summary={accountSummary}
+            currency={currency}
+          />
+
+          {/* Metric Cards (Monthly & Yearly calculations) */}
+          {monthlyStats && yearlyStats && (
+            <MetricCards
+              monthly={monthlyStats}
+              yearly={yearlyStats}
+              currency={currency}
+              viewMode={viewMode}
+            />
+          )}
+
+          {/* Interactive Charts */}
+          {monthlyStats && yearlyStats && (
+            <ExpenseCharts
+              monthly={monthlyStats}
+              yearly={yearlyStats}
+              currency={currency}
+              viewMode={viewMode}
+            />
+          )}
+
+          {/* Category Budgets vs Spending */}
+          {monthlyStats && budgets.length > 0 && (
+            <CategoryBudgetList
+              budgets={budgets}
+              monthly={monthlyStats}
+              currency={currency}
+              onBudgetUpdated={fetchData}
+            />
+          )}
+
+          {/* Smart Tasks & Notes Widget */}
+          <DashboardTasksAndNotes />
+
+          {/* Recent Transactions list */}
+          <RecentTransactions
+            transactions={transactions}
+            currency={currency}
+            onOpenAddModal={() => handleOpenModal("EXPENSE")}
+          />
+        </>
       )}
-
-      {/* Interactive Charts */}
-      {monthlyStats && yearlyStats && (
-        <ExpenseCharts
-          monthly={monthlyStats}
-          yearly={yearlyStats}
-          currency={currency}
-          viewMode={viewMode}
-        />
-      )}
-
-      {/* Category Budgets vs Spending */}
-      {monthlyStats && (
-        <CategoryBudgetList
-          budgets={budgets}
-          monthly={monthlyStats}
-          currency={currency}
-          onBudgetUpdated={fetchData}
-        />
-      )}
-
-      {/* Smart Tasks & Notes Widget */}
-      <DashboardTasksAndNotes />
-
-      {/* Recent Transactions list */}
-      <RecentTransactions
-        transactions={transactions}
-        currency={currency}
-        onOpenAddModal={() => handleOpenModal("EXPENSE")}
-      />
 
       {/* Modals */}
       <AddTransactionModal
@@ -323,5 +387,13 @@ export default function FinanceDashboard() {
         onSuccess={fetchData}
       />
     </div>
+  );
+}
+
+export default function FinanceDashboard() {
+  return (
+    <Suspense fallback={<DashboardSkeleton />}>
+      <FinanceDashboardContent />
+    </Suspense>
   );
 }

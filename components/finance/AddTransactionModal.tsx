@@ -89,6 +89,16 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     }
   }, [category]);
 
+  // Close modal on Escape
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -205,35 +215,44 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const currentCategoryMeta = getCategoryMeta(category);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md animate-fadeIn">
-      <div className="w-full max-w-lg rounded-3xl border border-slate-700/80 bg-slate-900/95 p-5 sm:p-6 shadow-2xl backdrop-blur-2xl max-h-[90vh] overflow-y-auto">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="add-tx-modal-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+    >
+      <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-[#111827] p-5 sm:p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between border-b border-slate-800 pb-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600/20 text-blue-400 border border-blue-500/30">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600/15 text-blue-400 border border-blue-500/30">
               <Receipt className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-white">Record Transaction</h2>
-              <p className="text-[11px] text-slate-400">Multi-Account Ledger & AI OCR Vision</p>
+              <h2 id="add-tx-modal-title" className="text-base font-bold text-white">
+                Record Transaction
+              </h2>
+              <p className="text-xs text-slate-400">Manual entry or receipt OCR scan</p>
             </div>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
+            aria-label="Close transaction modal"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Mode Switcher Tabs (Manual vs OCR) */}
-        <div className="grid grid-cols-2 gap-2 rounded-2xl bg-slate-950/80 p-1 mt-4 border border-slate-800">
+        <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-950 p-1 mt-4 border border-slate-800">
           <button
             type="button"
             onClick={() => setEntryMode("MANUAL")}
-            className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition-all ${
+            className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-colors ${
               entryMode === "MANUAL"
-                ? "bg-blue-600 text-white shadow-md"
+                ? "bg-blue-600 text-white"
                 : "text-slate-400 hover:text-white"
             }`}
           >
@@ -243,19 +262,19 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
           <button
             type="button"
             onClick={() => setEntryMode("OCR")}
-            className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition-all ${
+            className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-colors ${
               entryMode === "OCR"
-                ? "bg-purple-600 text-white shadow-md"
+                ? "bg-blue-600 text-white"
                 : "text-slate-400 hover:text-white"
             }`}
           >
-            <Camera className="h-3.5 w-3.5 text-purple-300" />
-            <span>📸 Scan Receipt (AI)</span>
+            <Camera className="h-3.5 w-3.5" />
+            <span>Scan Receipt (OCR)</span>
           </button>
         </div>
 
         {error && (
-          <div className="mt-4 rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300">
+          <div role="alert" className="mt-4 rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300">
             {error}
           </div>
         )}
@@ -263,41 +282,44 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         {/* OCR Scan Upload Box */}
         {entryMode === "OCR" ? (
           <div className="mt-5 space-y-4 text-center">
-            <div
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              className="sr-only"
+              onChange={handleImageUpload}
+              aria-label="Upload receipt image"
+            />
+            <button
+              type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="group cursor-pointer rounded-2xl border-2 border-dashed border-purple-500/40 bg-purple-950/20 p-8 transition-all hover:border-purple-400 hover:bg-purple-950/30"
+              disabled={ocrLoading}
+              className="group w-full cursor-pointer rounded-2xl border-2 border-dashed border-slate-700 bg-slate-900/80 p-8 transition-colors hover:border-blue-500 hover:bg-slate-900 disabled:opacity-60"
             >
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={handleImageUpload}
-              />
               <div className="flex flex-col items-center gap-3">
-                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-purple-600/30 text-purple-300 border border-purple-500/40 group-hover:scale-105 transition-transform">
+                <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-600/15 text-blue-400 border border-blue-500/30">
                   {ocrLoading ? (
-                    <Loader2 className="h-7 w-7 animate-spin" />
+                    <Loader2 className="h-6 w-6 animate-spin" />
                   ) : (
-                    <UploadCloud className="h-7 w-7" />
+                    <UploadCloud className="h-6 w-6" />
                   )}
                 </div>
                 <div>
-                  <p className="text-sm font-bold text-white">
-                    {ocrLoading ? "Analyzing receipt with Gemini Vision..." : "Click or Snap Receipt Photo"}
+                  <p className="text-sm font-semibold text-white">
+                    {ocrLoading ? "Analyzing receipt..." : "Upload or capture receipt photo"}
                   </p>
                   <p className="mt-1 text-xs text-slate-400">
-                    Supports JPG, PNG receipts, bills & dining invoices
+                    Supports JPG and PNG receipts, bills, and invoices
                   </p>
                 </div>
               </div>
-            </div>
+            </button>
 
             {previewImage && (
               <div className="relative mx-auto max-h-48 overflow-hidden rounded-xl border border-slate-800">
                 <img
                   src={previewImage}
-                  alt="Receipt Preview"
+                  alt="Receipt preview"
                   className="w-full object-contain"
                 />
               </div>
@@ -307,39 +329,39 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
           /* Manual Transaction Form */
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
             {/* 3 Type Pills: Expense / Income / Transfer */}
-            <div className="grid grid-cols-3 gap-2 rounded-2xl bg-slate-950/80 p-1 border border-slate-800">
+            <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-950 p-1 border border-slate-800">
               <button
                 type="button"
                 onClick={() => setType("EXPENSE")}
-                className={`rounded-xl py-2 text-xs font-bold transition-all ${
+                className={`rounded-lg py-2 text-xs font-semibold transition-colors ${
                   type === "EXPENSE"
-                    ? "bg-rose-600 text-white shadow-md"
+                    ? "bg-rose-600 text-white"
                     : "text-slate-400 hover:text-white"
                 }`}
               >
-                Expense (支出)
+                Expense
               </button>
               <button
                 type="button"
                 onClick={() => setType("INCOME")}
-                className={`rounded-xl py-2 text-xs font-bold transition-all ${
+                className={`rounded-lg py-2 text-xs font-semibold transition-colors ${
                   type === "INCOME"
-                    ? "bg-emerald-600 text-white shadow-md"
+                    ? "bg-emerald-600 text-white"
                     : "text-slate-400 hover:text-white"
                 }`}
               >
-                Income (收入)
+                Income
               </button>
               <button
                 type="button"
                 onClick={() => setType("TRANSFER")}
-                className={`rounded-xl py-2 text-xs font-bold transition-all ${
+                className={`rounded-lg py-2 text-xs font-semibold transition-colors ${
                   type === "TRANSFER"
-                    ? "bg-indigo-600 text-white shadow-md"
+                    ? "bg-blue-600 text-white"
                     : "text-slate-400 hover:text-white"
                 }`}
               >
-                Transfer (转账)
+                Transfer
               </button>
             </div>
 
@@ -508,9 +530,9 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
 
             {/* Scanned Items list if available */}
             {scannedItems.length > 0 && (
-              <div className="rounded-2xl border border-slate-800 bg-slate-950/60 p-3">
-                <p className="text-[11px] font-bold text-slate-400 mb-2">
-                  🧾 Detected Items ({scannedItems.length})
+              <div className="rounded-xl border border-slate-800 bg-slate-950 p-3">
+                <p className="text-xs font-semibold text-slate-300 mb-2">
+                  Detected Items ({scannedItems.length})
                 </p>
                 <div className="max-h-28 overflow-y-auto space-y-1">
                   {scannedItems.map((item, idx) => (
@@ -519,7 +541,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                       className="flex items-center justify-between text-xs text-slate-300"
                     >
                       <span>{item.name}</span>
-                      <span className="font-mono text-slate-400">
+                      <span className="font-mono tabular-nums text-slate-400">
                         {formatCurrency(item.price, currency)}
                       </span>
                     </div>
@@ -532,7 +554,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             <button
               type="submit"
               disabled={isSubmitting}
-              className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 py-3 text-sm font-bold text-white shadow-lg shadow-blue-500/25 transition-all hover:from-blue-500 hover:to-indigo-500 active:scale-[0.98] disabled:opacity-50"
+              className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-500 active:scale-[0.98] disabled:opacity-50"
             >
               {isSubmitting ? (
                 <>

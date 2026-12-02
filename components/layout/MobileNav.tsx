@@ -20,11 +20,10 @@ export const MobileNav: React.FC<MobileNavProps> = ({ onOpenAddModal }) => {
   const [pendingCount, setPendingCount] = useState<number | null>(null);
 
   useEffect(() => {
-    // Check pending tasks count for mobile badge
     fetch("/api/todos?status=PENDING")
-      .then((res) => res.json())
+      .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data.success && typeof data.count === "number") {
+        if (data?.success && typeof data.count === "number") {
           setPendingCount(data.count);
         }
       })
@@ -38,7 +37,7 @@ export const MobileNav: React.FC<MobileNavProps> = ({ onOpenAddModal }) => {
 
   const rightNavItems = [
     {
-      name: "Tasks & Notes",
+      name: "Tasks",
       path: "/notes",
       icon: StickyNote,
       badge: pendingCount && pendingCount > 0 ? pendingCount : null,
@@ -47,7 +46,10 @@ export const MobileNav: React.FC<MobileNavProps> = ({ onOpenAddModal }) => {
   ];
 
   return (
-    <nav className="fixed bottom-0 left-0 right-0 z-40 flex h-16 items-center justify-around border-t border-slate-800 bg-slate-900/95 px-2 backdrop-blur-lg md:hidden">
+    <nav
+      aria-label="Bottom navigation"
+      className="fixed bottom-0 left-0 right-0 z-40 flex h-16 items-center justify-around border-t border-slate-800 bg-[#0b101d] px-2 md:hidden"
+    >
       {leftNavItems.map((item) => {
         const isActive = pathname === item.path;
         const Icon = item.icon;
@@ -55,7 +57,7 @@ export const MobileNav: React.FC<MobileNavProps> = ({ onOpenAddModal }) => {
           <Link
             key={item.path}
             href={item.path}
-            className={`flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors ${
+            className={`flex min-w-[56px] flex-col items-center justify-center gap-1 py-1.5 text-[11px] font-medium transition-colors ${
               isActive ? "text-blue-400 font-semibold" : "text-slate-400 hover:text-slate-200"
             }`}
           >
@@ -68,9 +70,11 @@ export const MobileNav: React.FC<MobileNavProps> = ({ onOpenAddModal }) => {
       {/* Center Action Button */}
       {onOpenAddModal && (
         <button
+          type="button"
           onClick={onOpenAddModal}
-          title="Quick Add Transaction"
-          className="-mt-5 flex h-12 w-12 items-center justify-center rounded-full bg-gradient-to-tr from-blue-600 to-indigo-500 text-white shadow-lg shadow-blue-500/40 active:scale-95 transition-transform"
+          aria-label="Add transaction"
+          title="Add Transaction"
+          className="-mt-4 flex h-12 w-12 items-center justify-center rounded-full bg-blue-600 text-white shadow-lg shadow-blue-900/50 active:scale-95 transition-transform hover:bg-blue-500"
         >
           <Plus className="h-6 w-6 stroke-[2.5]" />
         </button>
@@ -83,14 +87,17 @@ export const MobileNav: React.FC<MobileNavProps> = ({ onOpenAddModal }) => {
           <Link
             key={item.path}
             href={item.path}
-            className={`relative flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors ${
+            className={`relative flex min-w-[56px] flex-col items-center justify-center gap-1 py-1.5 text-[11px] font-medium transition-colors ${
               isActive ? "text-blue-400 font-semibold" : "text-slate-400 hover:text-slate-200"
             }`}
           >
             <div className="relative">
               <Icon className={`h-5 w-5 ${isActive ? "text-blue-400" : "text-slate-400"}`} />
               {item.badge ? (
-                <span className="absolute -top-1.5 -right-2 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-extrabold text-slate-950 shadow-sm animate-pulse">
+                <span
+                  aria-label={`${item.badge} pending tasks`}
+                  className="absolute -top-1.5 -right-2.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold text-slate-950 tabular-nums"
+                >
                   {item.badge > 9 ? "9+" : item.badge}
                 </span>
               ) : null}

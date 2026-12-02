@@ -12,9 +12,9 @@ import {
   ArrowDownLeft,
   ArrowRightLeft,
   ChevronRight,
-  Sparkles,
   Camera,
   Repeat,
+  Wallet,
 } from "lucide-react";
 import { format } from "date-fns";
 
@@ -157,13 +157,13 @@ export const RecentTransactions: React.FC<RecentTransactionsProps> = ({
                             style={{ backgroundColor: meta.color }}
                           />
                           {tx.account ? (
-                            <span className="inline-flex items-center gap-1 rounded bg-slate-800/80 px-1.5 py-0.5 text-[9px] sm:text-[10px] font-medium text-slate-300 border border-slate-700/60 truncate max-w-[110px] sm:max-w-none">
-                              <span className="shrink-0">💳</span>
+                            <span className="inline-flex items-center gap-1 rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-300 border border-slate-700/60 truncate max-w-[110px] sm:max-w-none">
+                              <Wallet className="h-3 w-3 text-slate-400 shrink-0" aria-hidden="true" />
                               <span className="truncate">{tx.account.name}</span>
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 text-[9px] sm:text-[10px] font-medium text-amber-300 border border-amber-500/20 shrink-0">
-                              <span>💳</span>
+                            <span className="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300 border border-amber-500/20 shrink-0">
+                              <Wallet className="h-3 w-3 text-amber-400 shrink-0" aria-hidden="true" />
                               <span>Unassigned</span>
                             </span>
                           )}
@@ -182,7 +182,7 @@ export const RecentTransactions: React.FC<RecentTransactionsProps> = ({
 
                 <div className="text-right shrink-0 min-w-[75px] sm:min-w-[95px] flex flex-col items-end justify-center">
                   <div
-                    className={`text-xs sm:text-sm font-bold whitespace-nowrap font-mono ${
+                    className={`text-xs sm:text-sm font-bold whitespace-nowrap font-mono tabular-nums ${
                       isTransfer
                         ? "text-indigo-300"
                         : isIncome

@@ -12,7 +12,6 @@ import {
   AlertCircle,
   Repeat,
   Zap,
-  Sparkles,
   Loader2,
   CreditCard,
 } from "lucide-react";
@@ -77,6 +76,15 @@ export const RecurringBillsModal: React.FC<RecurringBillsModalProps> = ({
       }
     }
   }, [isOpen, accounts]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -165,17 +173,23 @@ export const RecurringBillsModal: React.FC<RecurringBillsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fadeIn">
-      <div className="relative w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="recurring-bills-title"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="relative w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-800 bg-[#111827] shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-800 p-5">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-500/20 text-purple-400 border border-purple-500/30">
-              <Repeat className="h-5 w-5" />
-            </div>
+            <Repeat className="h-5 w-5 text-purple-400 shrink-0" aria-hidden="true" />
             <div>
-              <h3 className="text-base font-bold text-white">
-                Recurring Bills & Subscriptions (周期性账单)
+              <h3 id="recurring-bills-title" className="text-base font-bold text-white">
+                Recurring Bills & Subscriptions
               </h3>
               <p className="text-xs text-slate-400">
                 Manage Netflix, Rent, Utilities, Salary & automate repeat payments
@@ -184,7 +198,9 @@ export const RecurringBillsModal: React.FC<RecurringBillsModalProps> = ({
           </div>
 
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close recurring bills dialog"
             className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
           >
             <X className="h-5 w-5" />
@@ -236,10 +252,11 @@ export const RecurringBillsModal: React.FC<RecurringBillsModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="text-[11px] font-medium text-slate-400">
+                  <label htmlFor="recurring-bill-name" className="text-[11px] font-medium text-slate-400">
                     Bill / Service Name
                   </label>
                   <input
+                    id="recurring-bill-name"
                     type="text"
                     required
                     placeholder="e.g. Netflix Premium, House Rent"
@@ -250,17 +267,18 @@ export const RecurringBillsModal: React.FC<RecurringBillsModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-medium text-slate-400">
+                  <label htmlFor="recurring-bill-amount" className="text-[11px] font-medium text-slate-400">
                     Amount ({currency})
                   </label>
                   <input
+                    id="recurring-bill-amount"
                     type="number"
                     step="0.01"
                     required
                     placeholder="0.00"
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-purple-500 focus:outline-none"
+                    className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-purple-500 focus:outline-none font-mono tabular-nums"
                   />
                 </div>
               </div>

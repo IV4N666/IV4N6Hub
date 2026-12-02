@@ -81,21 +81,24 @@ export const CategoryBudgetList: React.FC<CategoryBudgetListProps> = ({
           return (
             <div
               key={b.id || b.category}
-              className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 transition-all hover:border-slate-700"
+              className="rounded-xl border border-slate-800 bg-[#0b101d] p-4 transition-colors hover:border-slate-700"
             >
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <span
-                    className="h-3 w-3 rounded-full shrink-0"
+                    className="h-2.5 w-2.5 rounded-full shrink-0"
                     style={{ backgroundColor: meta.color }}
+                    aria-hidden="true"
                   />
-                  <span className="text-xs font-bold text-slate-200 truncate max-w-[140px]">
+                  <span className="text-xs font-semibold text-slate-200 truncate max-w-[160px]">
                     {b.category}
                   </span>
                 </div>
                 <button
+                  type="button"
                   onClick={() => handleEdit(b.category, limit)}
-                  className="text-slate-400 hover:text-blue-400 transition-colors p-1"
+                  aria-label={`Edit budget limit for ${b.category}`}
+                  className="text-slate-400 hover:text-blue-400 transition-colors p-1.5 rounded-lg"
                   title="Adjust Budget Target"
                 >
                   <Edit3 className="h-3.5 w-3.5" />
@@ -106,43 +109,47 @@ export const CategoryBudgetList: React.FC<CategoryBudgetListProps> = ({
                 <div className="mt-3 flex items-center gap-2">
                   <input
                     type="number"
+                    aria-label={`Monthly limit for ${b.category}`}
                     value={newLimit}
                     onChange={(e) => setNewLimit(e.target.value)}
-                    className="w-full rounded-lg bg-slate-800 border border-slate-700 px-2.5 py-1 text-xs text-white outline-none focus:border-blue-500"
+                    className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus:border-blue-500"
                     placeholder="Monthly Limit"
                     autoFocus
                   />
                   <button
+                    type="button"
                     onClick={() => handleSave(b.category)}
                     disabled={isSaving}
-                    className="rounded-lg bg-blue-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-blue-500 shrink-0"
+                    className="rounded-lg bg-blue-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-500 shrink-0 transition-colors"
                   >
                     Save
                   </button>
                   <button
+                    type="button"
                     onClick={() => setEditingCategory(null)}
-                    className="p-1 text-slate-400 hover:text-white shrink-0"
+                    aria-label={`Cancel editing ${b.category} budget`}
+                    className="p-1.5 text-slate-400 hover:text-white shrink-0 rounded-lg transition-colors"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
               ) : (
                 <>
-                  <div className="mt-3 flex items-baseline justify-between text-xs">
+                  <div className="mt-3 flex items-baseline justify-between text-xs font-mono tabular-nums">
                     <span className="font-bold text-white">
                       {formatCurrency(spent, currency)}
                     </span>
                     <span className="text-slate-400 text-[11px]">
-                      of {formatCurrency(limit, currency)} limit
+                      of {formatCurrency(limit, currency)}
                     </span>
                   </div>
 
                   {/* Progress Bar */}
                   <div className="mt-2 h-2 w-full rounded-full bg-slate-800 overflow-hidden">
                     <div
-                      className={`h-full rounded-full transition-all duration-500 ${
+                      className={`h-full rounded-full transition-[width] duration-300 ${
                         isOver
-                          ? "bg-red-500"
+                          ? "bg-rose-500"
                           : isWarning
                           ? "bg-amber-400"
                           : "bg-blue-500"
@@ -151,17 +158,17 @@ export const CategoryBudgetList: React.FC<CategoryBudgetListProps> = ({
                     />
                   </div>
 
-                  <div className="mt-2 flex items-center justify-between text-[11px]">
+                  <div className="mt-2 flex items-center justify-between text-[11px] font-mono tabular-nums">
                     <span
                       className={`font-semibold ${
                         isOver
-                          ? "text-red-400 flex items-center gap-1"
+                          ? "text-rose-400 flex items-center gap-1"
                           : isWarning
                           ? "text-amber-400"
                           : "text-slate-400"
                       }`}
                     >
-                      {isOver && <AlertTriangle className="h-3 w-3 inline" />}
+                      {isOver && <AlertTriangle className="h-3 w-3 inline" aria-hidden="true" />}
                       {percentage}% used
                     </span>
                     <span className="text-slate-400">

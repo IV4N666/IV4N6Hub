@@ -58,106 +58,38 @@ body {
   background: radial-gradient(circle at 50% 50%, transparent 20%, #090d16 90%);
 }
 
-/* Glassmorphism helpers */
+/* Surface helpers (solid high-contrast dark surfaces, Option A) */
 .glass-panel {
-  background: rgba(15, 23, 42, 0.65);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #0f172a;
+  border: 1px solid #1e293b;
 }
 
 .glass-card {
-  background: rgba(15, 23, 42, 0.75);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: #111827;
+  border: 1px solid #1e293b;
 }
 
 .glass-card-hover {
-  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 .glass-card-hover:hover {
-  transform: translateY(-2px);
-  border-color: rgba(59, 130, 246, 0.4);
-  box-shadow: 0 12px 30px -5px rgba(0, 0, 0, 0.4), 0 8px 15px -6px rgba(59, 130, 246, 0.2);
+  border-color: rgba(59, 130, 246, 0.45);
 }
 
-/* Orb Drift Animations (Smooth & Low-Power) */
-@keyframes orbDrift1 {
-  0% { transform: translate3d(0, 0, 0) scale(1); }
-  33% { transform: translate3d(80px, 60px, 0) scale(1.15); }
-  66% { transform: translate3d(-40px, 100px, 0) scale(0.95); }
-  100% { transform: translate3d(0, 0, 0) scale(1); }
+/* Global keyboard focus ring */
+:focus-visible {
+  outline: 2px solid #3b82f6;
+  outline-offset: 2px;
 }
 
-@keyframes orbDrift2 {
-  0% { transform: translate3d(0, 0, 0) scale(1); }
-  33% { transform: translate3d(-90px, 70px, 0) scale(1.1); }
-  66% { transform: translate3d(50px, -50px, 0) scale(0.9); }
-  100% { transform: translate3d(0, 0, 0) scale(1); }
-}
-
-@keyframes orbDrift3 {
-  0% { transform: translate3d(0, 0, 0) scale(1); }
-  50% { transform: translate3d(60px, -80px, 0) scale(1.18); }
-  100% { transform: translate3d(0, 0, 0) scale(1); }
-}
-
-@keyframes orbDrift4 {
-  0% { transform: translate3d(0, 0, 0) scale(0.9); opacity: 0.6; }
-  50% { transform: translate3d(-50px, 40px, 0) scale(1.12); opacity: 0.9; }
-  100% { transform: translate3d(0, 0, 0) scale(0.9); opacity: 0.6; }
-}
-
-.animate-orb-drift-1 {
-  animation: orbDrift1 24s ease-in-out infinite;
-  will-change: transform;
-}
-.animate-orb-drift-2 {
-  animation: orbDrift2 28s ease-in-out infinite;
-  will-change: transform;
-}
-.animate-orb-drift-3 {
-  animation: orbDrift3 22s ease-in-out infinite;
-  will-change: transform;
-}
-.animate-orb-drift-4 {
-  animation: orbDrift4 26s ease-in-out infinite;
-  will-change: transform;
-}
-
-/* Stardust Floating Particles */
-@keyframes particleFloat {
-  0% {
-    transform: translateY(100vh) scale(0);
-    opacity: 0;
-  }
-  20% {
-    opacity: 0.7;
-    transform: translateY(80vh) scale(1);
-  }
-  80% {
-    opacity: 0.5;
-    transform: translateY(20vh) scale(0.8);
-  }
-  100% {
-    transform: translateY(-10vh) scale(0);
-    opacity: 0;
+/* Honor system reduced-motion preference */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
-
-.particle {
-  position: absolute;
-  border-radius: 9999px;
-  background: white;
-  pointer-events: none;
-}
-
-.particle-1 { width: 3px; height: 3px; left: 15%; animation: particleFloat 16s linear infinite; animation-delay: 0s; box-shadow: 0 0 8px #38bdf8; }
-.particle-2 { width: 2px; height: 2px; left: 35%; animation: particleFloat 20s linear infinite; animation-delay: 3s; box-shadow: 0 0 6px #818cf8; }
-.particle-3 { width: 4px; height: 4px; left: 55%; animation: particleFloat 18s linear infinite; animation-delay: 6s; box-shadow: 0 0 10px #c084fc; }
-.particle-4 { width: 2px; height: 2px; left: 75%; animation: particleFloat 22s linear infinite; animation-delay: 2s; box-shadow: 0 0 6px #34d399; }
-.particle-5 { width: 3px; height: 3px; left: 85%; animation: particleFloat 19s linear infinite; animation-delay: 8s; box-shadow: 0 0 8px #38bdf8; }
-.particle-6 { width: 2px; height: 2px; left: 25%; animation: particleFloat 25s linear infinite; animation-delay: 5s; box-shadow: 0 0 6px #a78bfa; }
-.particle-7 { width: 3px; height: 3px; left: 45%; animation: particleFloat 17s linear infinite; animation-delay: 11s; box-shadow: 0 0 8px #34d399; }
-.particle-8 { width: 2px; height: 2px; left: 65%; animation: particleFloat 23s linear infinite; animation-delay: 7s; box-shadow: 0 0 6px #60a5fa; }

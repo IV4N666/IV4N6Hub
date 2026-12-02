@@ -7,7 +7,6 @@ import { Header } from "@/components/layout/Header";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { MobileNav } from "@/components/layout/MobileNav";
 import { AddTransactionModal } from "@/components/finance/AddTransactionModal";
-import { AnimatedCyberBackground } from "@/components/layout/AnimatedCyberBackground";
 
 export default function RootLayout({
   children,
@@ -21,18 +20,19 @@ export default function RootLayout({
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
 
   useEffect(() => {
+    if (isLoginPage) return;
     // Load config from backend
     fetch("/api/config")
-      .then((res) => res.json())
+      .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data.success && data.config?.defaultCurrency) {
+        if (data?.success && data.config?.defaultCurrency) {
           setCurrency(data.config.defaultCurrency);
         } else {
           setCurrency("MYR");
         }
       })
       .catch((err) => console.error(err));
-  }, []);
+  }, [isLoginPage]);
 
   const handleCurrencyChange = async (newCurrency: string) => {
     setCurrency(newCurrency);
@@ -48,18 +48,18 @@ export default function RootLayout({
   };
 
   const handleRefresh = () => {
-    window.location.reload();
+    window.dispatchEvent(new CustomEvent("iv4n6hub:refresh"));
   };
 
   return (
     <html lang="en" className="dark">
       <head>
-        <title>IV4N6Hub - Modular Platform & WhatsApp AI Finance</title>
+        <title>IV4N6Hub - Personal Finance & Ledger</title>
         <meta
           name="description"
-          content="IV4N6Hub is an extensible modular web application with intelligent WhatsApp AI finance and budget tracking."
+          content="IV4N6Hub is a personal MYR multi-account finance ledger with WhatsApp AI and receipt OCR capture."
         />
-        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
         <link rel="manifest" href="/manifest.json" />
         <link rel="icon" href="/icon.svg" type="image/svg+xml" />
         <meta name="theme-color" content="#090d16" />
@@ -67,11 +67,8 @@ export default function RootLayout({
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
       </head>
       <body className="min-h-screen bg-[#090d16] text-slate-100 antialiased selection:bg-blue-600 selection:text-white relative overflow-x-hidden">
-        {/* Dynamic Animated Ambient Background */}
-        <AnimatedCyberBackground />
-
         {isLoginPage ? (
-          /* Pure Fullscreen Centered Vault on Login Page */
+          /* Centered Vault on Login Page */
           <main className="relative z-10 min-h-screen w-full flex items-center justify-center">
             {children}
           </main>
@@ -94,7 +91,7 @@ export default function RootLayout({
             <AddTransactionModal
               isOpen={isAddModalOpen}
               onClose={() => setIsAddModalOpen(false)}
-              onSuccess={() => window.location.reload()}
+              onSuccess={() => window.dispatchEvent(new CustomEvent("iv4n6hub:refresh"))}
               currency={currency}
             />
           </div>
