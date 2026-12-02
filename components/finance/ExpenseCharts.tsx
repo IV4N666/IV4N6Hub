@@ -175,7 +175,7 @@ export const ExpenseCharts: React.FC<ExpenseChartsProps> = ({
         <div className="my-3 h-72 w-full">
           <ResponsiveContainer width="100%" height="100%">
             {isMonthly ? (
-              <AreaChart data={monthly.dailySpending} margin={{ top: 10, right: 10, left: -15, bottom: 0 }}>
+              <AreaChart data={monthly.dailySpending} margin={{ top: 10, right: 10, left: 6, bottom: 0 }}>
                 <defs>
                   <linearGradient id="colorExpense" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#ef4444" stopOpacity={0.4} />
@@ -210,7 +210,7 @@ export const ExpenseCharts: React.FC<ExpenseChartsProps> = ({
                 />
               </AreaChart>
             ) : (
-              <BarChart data={yearly.monthlyBreakdown} margin={{ top: 10, right: 10, left: -15, bottom: 0 }}>
+              <BarChart data={yearly.monthlyBreakdown} margin={{ top: 10, right: 10, left: 6, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.4} />
                 <XAxis dataKey="shortName" stroke="#64748b" tickLine={false} fontSize={11} />
                 <YAxis stroke="#64748b" tickLine={false} fontSize={11} tickFormatter={(v) => `${currencyPrefix}${v}`} />

@@ -229,7 +229,7 @@ export default function FinanceDashboard() {
             </button>
           </div>
           <div className="text-xs text-slate-200 whitespace-pre-wrap leading-relaxed pt-1">
-            {aiAdvice}
+            {aiAdvice.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/^###\s+/gm, "📌 ")}
           </div>
         </div>
       )}

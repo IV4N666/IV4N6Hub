@@ -73,9 +73,12 @@ export async function GET() {
       orderBy: { createdAt: "asc" },
     });
 
-    if (modules.length === 0) {
+    const existingKeys = new Set(modules.map((m) => m.key));
+    const missingModules = DEFAULT_PLATFORM_MODULES.filter((mod) => !existingKeys.has(mod.key));
+
+    if (missingModules.length > 0) {
       await Promise.all(
-        DEFAULT_PLATFORM_MODULES.map((mod) =>
+        missingModules.map((mod) =>
           db.platformModule.upsert({
             where: { key: mod.key },
             update: {},
