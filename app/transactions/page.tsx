@@ -219,18 +219,20 @@ export default function TransactionsLedger() {
 
   const getSourceBadge = (source: string) => {
     switch (source) {
+      case "AI_VOICE":
       case "WHATSAPP_VOICE":
         return (
           <span className="flex items-center gap-1 rounded-md bg-purple-500/15 px-2 py-0.5 text-[10px] font-semibold text-purple-300 border border-purple-500/30">
             <Mic className="h-3 w-3 text-purple-400" />
-            <span>WA Voice</span>
+            <span>AI Voice</span>
           </span>
         );
+      case "AI_CHAT":
       case "WHATSAPP_TEXT":
         return (
           <span className="flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 border border-emerald-500/30">
             <MessageSquare className="h-3 w-3 text-emerald-400" />
-            <span>WA Text</span>
+            <span>AI Chat</span>
           </span>
         );
       case "RECEIPT_OCR":
@@ -357,8 +359,8 @@ export default function TransactionsLedger() {
             className="w-full rounded-xl border border-slate-800 bg-slate-900/80 px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
           >
             <option value="ALL">All Sources</option>
-            <option value="WHATSAPP_VOICE">WhatsApp Voice</option>
-            <option value="WHATSAPP_TEXT">WhatsApp Text</option>
+            <option value="AI_VOICE">AI Voice</option>
+            <option value="AI_CHAT">AI Chat</option>
             <option value="RECEIPT_OCR">AI Receipt OCR</option>
             <option value="AI_STATEMENT">Bank Statement (AI对账)</option>
             <option value="RECURRING">Auto Subscription</option>

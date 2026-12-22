@@ -55,9 +55,9 @@
       "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     },
     {
-      "name": "WhatsApp AI Hub",
-      "short_name": "AI Hub",
-      "url": "/whatsapp-hub",
+      "name": "AI Chat",
+      "short_name": "AI Chat",
+      "url": "/ai-chat",
       "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     }
   ]

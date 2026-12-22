@@ -71,7 +71,7 @@ export const GlobalAIQuickBar: React.FC<GlobalAIQuickBarProps> = ({
           text: textToRun,
           defaultCurrency: currency,
           autoSave: true,
-          source: "WHATSAPP_TEXT",
+          source: "AI_CHAT",
         }),
       });
       const data = await res.json();
@@ -119,7 +119,7 @@ export const GlobalAIQuickBar: React.FC<GlobalAIQuickBarProps> = ({
         } else if (data.success && data.statement) {
           const s = data.summary;
           setResultMsg(
-            `📊 识别到对账单 (${s.totalStatementTransactions} 笔)：已匹配 ${s.matchedCount} 笔，漏记 ${s.missingCount} 笔。请前往 WhatsApp AI Hub 一键导入！`
+            `📊 识别到对账单 (${s.totalStatementTransactions} 笔)：已匹配 ${s.matchedCount} 笔，漏记 ${s.missingCount} 笔。请前往 AI Chat 一键导入！`
           );
         } else {
           setResultMsg(data.error || "⚠️ 未能识别出有效金额或记录");

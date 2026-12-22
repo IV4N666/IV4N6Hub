@@ -33,18 +33,20 @@ export const RecentTransactions: React.FC<RecentTransactionsProps> = ({
 
   const getSourceBadge = (source: string) => {
     switch (source) {
+      case "AI_VOICE":
       case "WHATSAPP_VOICE":
         return (
           <span className="flex items-center gap-1 rounded-md bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-purple-300 border border-purple-500/30">
             <Mic className="h-3 w-3 text-purple-400" />
-            <span>WA Voice</span>
+            <span>AI Voice</span>
           </span>
         );
+      case "AI_CHAT":
       case "WHATSAPP_TEXT":
         return (
           <span className="flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 border border-emerald-500/30">
             <MessageSquare className="h-3 w-3 text-emerald-400" />
-            <span>WA Text</span>
+            <span>AI Chat</span>
           </span>
         );
       case "RECEIPT_OCR":
@@ -79,7 +81,7 @@ export const RecentTransactions: React.FC<RecentTransactionsProps> = ({
             Recent Spending & Activity
           </h3>
           <p className="text-[11px] sm:text-xs text-slate-400 mt-0.5 truncate">
-            Logged automatically via WhatsApp AI, Subscriptions, or Ledger entry
+            Logged automatically via AI Chat, Subscriptions, or Ledger entry
           </p>
         </div>
         <Link

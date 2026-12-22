@@ -18,7 +18,6 @@ const PUBLIC_PATHS = [
   "/api/auth/login",
   "/api/auth/logout",
   "/api/auth/check",
-  "/api/webhook/whatsapp",
 ];
 
 export async function middleware(request: NextRequest) {

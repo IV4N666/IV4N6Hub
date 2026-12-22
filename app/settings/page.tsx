@@ -7,7 +7,6 @@ import {
   Coins,
   Key,
   Shield,
-  Smartphone,
   Save,
   CheckCircle,
   Lock,
@@ -25,10 +24,6 @@ export default function SettingsPage() {
   const [geminiApiKey, setGeminiApiKey] = useState("");
   const [maskedGeminiKey, setMaskedGeminiKey] = useState("");
   const [hasGeminiKey, setHasGeminiKey] = useState(false);
-
-  const [webhookSecret, setWebhookSecret] = useState("omnihub_secret_token");
-  const [whatsappPhone, setWhatsappPhone] = useState("");
-  const [allowedPhoneNumbers, setAllowedPhoneNumbers] = useState("");
 
   const [newAdminPassword, setNewAdminPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -81,9 +76,6 @@ export default function SettingsPage() {
           if (data.config.defaultCurrency) setCurrency(data.config.defaultCurrency);
           if (data.config.maskedGeminiKey) setMaskedGeminiKey(data.config.maskedGeminiKey);
           if (data.config.hasGeminiKey) setHasGeminiKey(data.config.hasGeminiKey);
-          if (data.config.webhookSecret) setWebhookSecret(data.config.webhookSecret);
-          if (data.config.whatsappPhone) setWhatsappPhone(data.config.whatsappPhone);
-          if (data.config.allowedPhoneNumbers) setAllowedPhoneNumbers(data.config.allowedPhoneNumbers);
           if (data.config.aiCreditUsage) setAiCreditUsage(data.config.aiCreditUsage);
         }
       })
@@ -112,9 +104,6 @@ export default function SettingsPage() {
         body: JSON.stringify({
           defaultCurrency: currency,
           geminiApiKey: geminiApiKey.trim(),
-          webhookSecret: webhookSecret.trim(),
-          whatsappPhone: whatsappPhone.trim(),
-          allowedPhoneNumbers: allowedPhoneNumbers.trim(),
           ...(newAdminPassword ? { newAdminPassword: newAdminPassword.trim() } : {}),
         }),
       });
@@ -165,7 +154,7 @@ export default function SettingsPage() {
             </h2>
           </div>
           <p className="text-xs text-slate-400 mt-1">
-            Manage your single-user passcode, API keys, whitelist and accounting currency.
+            Manage your single-user passcode, Gemini API key, and accounting currency.
           </p>
         </div>
 
@@ -268,11 +257,11 @@ export default function SettingsPage() {
           </div>
         </div>
 
-        {/* 3. AI & WhatsApp Credentials */}
+        {/* 3. Gemini AI Credentials */}
         <div className="glass-card rounded-2xl p-6 border border-slate-800 space-y-4">
           <h3 className="text-sm font-bold uppercase tracking-wider text-slate-200 flex items-center gap-2">
             <Key className="h-4 w-4 text-purple-400" />
-            <span>AI Voice & WhatsApp Configuration</span>
+            <span>Gemini AI Configuration</span>
           </h3>
 
           <div>
@@ -372,34 +361,6 @@ export default function SettingsPage() {
                 💡 提示：将 AI Studio 中绑定了 Cloud Billing 赠金项目的 API Key 填入上方并保存，所有拍照识小票、PDF/CSV 对账单解析、语音记账与自然语言查账都会自动抵扣每月 $10 赠金（约合 20,000+ 次识别额度）。
               </p>
             </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-              WhatsApp Allowed Phone Numbers Whitelist (Comma separated)
-            </label>
-            <input
-              type="text"
-              placeholder="+60123456789, +6591234567"
-              value={allowedPhoneNumbers}
-              onChange={(e) => setAllowedPhoneNumbers(e.target.value)}
-              className="w-full rounded-xl bg-slate-900 border border-slate-700 px-3.5 py-2.5 text-xs text-white placeholder-slate-500 outline-none focus:border-purple-500 font-mono"
-            />
-            <p className="text-[11px] text-slate-400 mt-1">
-              🛡️ Security Defense: Only WhatsApp messages sent from these authorized phone numbers will be processed and logged.
-            </p>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-              WhatsApp Webhook Verification Secret
-            </label>
-            <input
-              type="text"
-              value={webhookSecret}
-              onChange={(e) => setWebhookSecret(e.target.value)}
-              className="w-full rounded-xl bg-slate-900 border border-slate-700 px-3.5 py-2.5 text-xs text-emerald-300 outline-none focus:border-emerald-500 font-mono"
-            />
           </div>
         </div>
 

@@ -59,7 +59,7 @@ export default function RootLayout({
         <title>IV4N6Hub - Personal Finance & Ledger</title>
         <meta
           name="description"
-          content="IV4N6Hub is a personal MYR multi-account finance ledger with WhatsApp AI and receipt OCR capture."
+          content="IV4N6Hub is a personal MYR multi-account finance ledger with AI chat, voice logging, and receipt OCR capture."
         />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <link rel="manifest" href="/manifest.json" />

@@ -42,7 +42,7 @@ export const MobileNav: React.FC<MobileNavProps> = ({ onOpenAddModal }) => {
       icon: StickyNote,
       badge: pendingCount && pendingCount > 0 ? pendingCount : null,
     },
-    { name: "AI Hub", path: "/whatsapp-hub", icon: MessageSquare },
+    { name: "AI Chat", path: "/ai-chat", icon: MessageSquare },
   ];
 
   return (

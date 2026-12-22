@@ -31,12 +31,12 @@ const DEFAULT_PLATFORM_MODULES = [
   },
   {
     key: "whatsapp_ai_hub",
-    name: "WhatsApp AI & Statement Reconciler",
-    description: "Multimodal voice/text expense logging, receipt OCR, PDF/CSV bank statement auto-reconciliation & NL queries.",
+    name: "AI Chat & Statement Reconciler",
+    description: "Direct multimodal text/voice AI chat, receipt OCR, PDF/CSV bank statement auto-reconciliation & NL data queries.",
     category: "AI",
     isEnabled: true,
     icon: "MessageSquare",
-    path: "/whatsapp-hub",
+    path: "/ai-chat",
   },
   {
     key: "smart_planner_notes",
@@ -89,6 +89,20 @@ export async function GET() {
       modules = await db.platformModule.findMany({
         orderBy: { createdAt: "asc" },
       });
+    }
+
+    // Migrate legacy WhatsApp Hub module metadata if present
+    const legacyAiMod = modules.find((m) => m.key === "whatsapp_ai_hub" && m.path === "/whatsapp-hub");
+    if (legacyAiMod) {
+      await db.platformModule.update({
+        where: { key: "whatsapp_ai_hub" },
+        data: {
+          name: "AI Chat & Statement Reconciler",
+          description: "Direct multimodal text/voice AI chat, receipt OCR, PDF/CSV bank statement auto-reconciliation & NL data queries.",
+          path: "/ai-chat",
+        },
+      });
+      modules = await db.platformModule.findMany({ orderBy: { createdAt: "asc" } });
     }
 
     return NextResponse.json({ success: true, modules });

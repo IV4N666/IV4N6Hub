@@ -175,7 +175,7 @@ export default function ModulesPage() {
           <span>How to Add Any Future Custom Feature</span>
         </h3>
         <p className="text-xs text-slate-400 mb-4 leading-relaxed">
-          Because this system is built on Next.js, Prisma, and Tailwind, adding a whole new capability (e.g. Invoicing, Inventory, Habit Tracker, or WhatsApp Auto-reminders) takes 3 simple steps:
+          Because this system is built on Next.js, Prisma, and Tailwind, adding a whole new capability (e.g. Invoicing, Inventory, Habit Tracker, or AI Auto-reminders) takes 3 simple steps:
         </p>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
@@ -188,7 +188,7 @@ export default function ModulesPage() {
           <div className="rounded-xl bg-slate-900/60 p-4 border border-slate-800">
             <span className="font-bold text-emerald-400 block mb-1">Step 2: API & AI Parser</span>
             <p className="text-slate-400">
-              Create an API route under <code>app/api/your-feature/route.ts</code> and add WhatsApp voice extraction keywords in <code>lib/gemini.ts</code>.
+              Create an API route under <code>app/api/your-feature/route.ts</code> and add AI voice/text extraction keywords in <code>lib/gemini.ts</code>.
             </p>
           </div>
           <div className="rounded-xl bg-slate-900/60 p-4 border border-slate-800">

@@ -476,6 +476,198 @@ export interface SmartAccountInfo {
   type?: string;
 }
 
+function buildOmniParseRules(
+  today: string,
+  defaultCurrency: string,
+  accounts: SmartAccountInfo[],
+  conversationHistory: Array<{ role: "user" | "assistant"; text: string }>,
+  isAudio: boolean
+): string {
+  const accountListStr =
+    accounts.length > 0
+      ? accounts.map((a) => `- ID: "${a.id}", Name: "${a.name}" (Type: ${a.type || "ACCOUNT"})`).join("\n")
+      : "None configured";
+
+  const historyStr =
+    conversationHistory.length > 0
+      ? conversationHistory
+          .slice(-6)
+          .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text}`)
+          .join("\n")
+      : "None";
+
+  return `Current Date: ${today}
+Default Currency: ${defaultCurrency}
+
+Available User Financial Accounts:
+${accountListStr}
+
+Recent Conversation History:
+${historyStr}
+
+Available Financial Categories:
+${STANDARD_CATEGORIES.join(", ")}
+
+MULTI-ACTION EXTRACTION (CRITICAL):
+- The user may mention ONE or MULTIPLE distinct actions in a single ${isAudio ? "voice message" : "message"} (e.g., 2+ expenses, an expense + a transfer + a todo reminder + a note + a question).
+- Split EVERY distinct action into its own object inside the "items" array in the order spoken/written!
+- Do NOT merge separate purchases or separate intents into one item.
+- If the user says only ONE action, "items" has 1 element.
+
+Classify each item's "intent" into one of:
+1. "EXPENSE" / "INCOME" / "TRANSFER":
+   - Money spent, received, or transferred between user accounts.
+   - Extract: amount (positive number), category (or "Transfer" for TRANSFER), subCategory (if applicable), description (concise item/merchant), currency, date (YYYY-MM-DD), accountId (source account ID from Available Accounts or null), toAccountId (destination account ID for TRANSFER or null).
+   - Category Mapping Rules:
+     * Petrol/Fuel: "打油", "汽油", "车油", "加油", "RON95", "RON97", "Shell", "Petronas", "Caltex", "Petron", "BHPetrol" -> "Transport & Fuel", subCategory: "Petrol & Fuel (汽车汽油/打油)".
+     * Supper: "宵夜", "supper", "深夜外卖", "烧烤", "撸串", "lok lok", "深夜糖水" -> "Food & Dining", subCategory: "Supper / Late-Night (宵夜)".
+     * Tickets: "门票", "tickets", "电影票", "演唱会门票", "展会入场券" -> "Entertainment & Leisure", subCategory: "Tickets & Passes (门票/票券)".
+     * Gambling: "赌博", "买字", "买万字", "4D", "Toto", "Magnum", "Damacai", "云顶", "Casino", "麻将", "买球" -> "Gambling & Lottery".
+   - Convert Chinese/spoken numerals (十五块半 -> 15.5, 二十五 -> 25, 一百二 -> 120). Supports Mandarin, Cantonese, Malay, English.
+   - Multi-turn context: if answering a previous clarification question in Conversation History, combine context to complete the record.
+2. "CLARIFICATION":
+   - Spending clearly mentioned without a price (e.g. "刚买了咖啡忘了多少钱"), OR ${isAudio ? "inaudible/noisy audio" : "ambiguous input"}.
+   - Set amount: 0, isMissingDetails: true, missingFields: ["amount"], and ask politely in replyMessage.
+   - If OTHER items in the same message DO have complete details, still extract those complete items normally and only mark the incomplete one as "CLARIFICATION"!
+3. "TODO":
+   - Reminder or task (e.g. "提醒我明天交电费", "remember to renew road tax").
+   - Extract: todoTitle, todoDueDate (YYYY-MM-DD or null), todoPriority ("HIGH" | "MEDIUM" | "LOW").
+4. "NOTE":
+   - Memo, password, idea, or note (e.g. "记一下门禁密码8842").
+   - Extract: noteTitle, noteContent, noteCategory ("Personal" | "Work" | "Idea" | "General").
+5. "CANCEL":
+   - Undo/delete recent transaction, todo, or note ("撤销", "取消刚刚那笔", "delete that note").
+   - Extract cancelTarget: "TRANSACTION" | "TODO" | "NOTE" | "LAST".
+6. "UPDATE_TRANSACTION":
+   - User is ONLY replying to add tags, merchant name, account, or corrected amount to the transaction JUST logged in Recent Conversation History (e.g. "是麦当劳 #mcd", "用TNG付的", "改一下金额是35").
+   - NEVER use UPDATE_TRANSACTION when the user is logging a fresh batch of multiple items.
+7. "DATA_QUERY":
+   - Question about spending stats, account balances, recent transactions, todos, or notes (e.g. "这个月花了多少", "账户余额还有多少"). Set description to the exact question asked, amount: 0.
+
+Return ONLY valid JSON matching this schema:
+{
+  ${isAudio ? '"transcript": string (verbatim speech transcription in original language),\n  ' : ""}"replyMessage": string (brief friendly overall summary in user\'s language),
+  "items": [
+    {
+      "intent": "EXPENSE" | "INCOME" | "TRANSFER" | "TODO" | "NOTE" | "CLARIFICATION" | "CANCEL" | "UPDATE_TRANSACTION" | "DATA_QUERY",
+      "cancelTarget": "TRANSACTION" | "TODO" | "NOTE" | "LAST" | null,
+      "amount": number,
+      "type": "EXPENSE" | "INCOME" | "TRANSFER",
+      "category": string,
+      "subCategory": string | null,
+      "description": string,
+      "currency": string,
+      "date": string,
+      "tags": string | null,
+      "accountId": string | null,
+      "accountName": string | null,
+      "toAccountId": string | null,
+      "toAccountName": string | null,
+      "todoTitle": string | null,
+      "todoDueDate": string | null,
+      "todoPriority": "HIGH" | "MEDIUM" | "LOW" | null,
+      "noteTitle": string | null,
+      "noteContent": string | null,
+      "noteCategory": string | null,
+      "isMissingDetails": boolean,
+      "missingFields": string[],
+      "replyMessage": string,
+      "confidence": number
+    }
+  ]
+}`;
+}
+
+function normalizeParsedItem(
+  raw: any,
+  accounts: SmartAccountInfo[],
+  defaultCurrency: string,
+  today: string,
+  fallbackDesc: string,
+  transcript?: string
+): AIParsedExpense {
+  let matchedAccountId = raw?.accountId || null;
+  let matchedAccountName = raw?.accountName || null;
+  if (matchedAccountId) {
+    const found = accounts.find((a) => a.id === matchedAccountId);
+    if (found) matchedAccountName = found.name;
+    else matchedAccountId = null;
+  } else if (matchedAccountName) {
+    const byName = accounts.find(
+      (a) => a.name.toLowerCase() === String(matchedAccountName).toLowerCase()
+    );
+    if (byName) {
+      matchedAccountId = byName.id;
+      matchedAccountName = byName.name;
+    }
+  }
+
+  let matchedToAccountId = raw?.toAccountId || null;
+  let matchedToAccountName = raw?.toAccountName || null;
+  if (matchedToAccountId) {
+    const foundTo = accounts.find((a) => a.id === matchedToAccountId);
+    if (foundTo) matchedToAccountName = foundTo.name;
+    else matchedToAccountId = null;
+  } else if (matchedToAccountName) {
+    const byName = accounts.find(
+      (a) => a.name.toLowerCase() === String(matchedToAccountName).toLowerCase()
+    );
+    if (byName) {
+      matchedToAccountId = byName.id;
+      matchedToAccountName = byName.name;
+    }
+  }
+
+  const amount = Math.abs(Number(raw?.amount) || 0);
+  const intent = raw?.intent || (amount > 0 ? "EXPENSE" : "CLARIFICATION");
+  const type =
+    intent === "INCOME" || raw?.type === "INCOME"
+      ? "INCOME"
+      : intent === "TRANSFER" || raw?.type === "TRANSFER"
+      ? "TRANSFER"
+      : "EXPENSE";
+
+  return {
+    amount,
+    type,
+    category:
+      type === "TRANSFER"
+        ? "Transfer"
+        : STANDARD_CATEGORIES.includes(raw?.category)
+        ? raw.category
+        : "Other",
+    subCategory: raw?.subCategory || null,
+    description: raw?.description || fallbackDesc,
+    currency: raw?.currency || defaultCurrency,
+    date: raw?.date || today,
+    tags: raw?.tags || undefined,
+    confidence: Number(raw?.confidence) || 0.92,
+    transcript,
+    accountId: matchedAccountId,
+    accountName: matchedAccountName,
+    toAccountId: matchedToAccountId,
+    toAccountName: matchedToAccountName,
+    intent,
+    isUpdate: intent === "UPDATE_TRANSACTION",
+    cancelTarget: raw?.cancelTarget || (intent === "CANCEL" ? "LAST" : undefined),
+    todoTitle: raw?.todoTitle || undefined,
+    todoDueDate: raw?.todoDueDate || undefined,
+    todoPriority: raw?.todoPriority || undefined,
+    noteTitle: raw?.noteTitle || undefined,
+    noteContent: raw?.noteContent || undefined,
+    noteCategory: raw?.noteCategory || undefined,
+    isMissingDetails: Boolean(raw?.isMissingDetails),
+    missingFields: Array.isArray(raw?.missingFields) ? raw.missingFields : [],
+    replyMessage:
+      raw?.replyMessage ||
+      (intent === "TODO"
+        ? `📋 已添加待办：${raw?.todoTitle || fallbackDesc}`
+        : intent === "NOTE"
+        ? `📝 已保存便签：${raw?.noteTitle || fallbackDesc}`
+        : `✅ 已记录 ${raw?.description || fallbackDesc}`),
+  };
+}
+
 export async function parseTextWithAI(
   text: string,
   userApiKey?: string,
@@ -489,182 +681,38 @@ export async function parseTextWithAI(
     try {
       const genAI = new GoogleGenerativeAI(apiKey);
       const today = getTodayDateString();
-
-      const accountListStr =
-        accounts.length > 0
-          ? accounts.map((a) => `- ID: "${a.id}", Name: "${a.name}" (Type: ${a.type || "ACCOUNT"})`).join("\n")
-          : "None configured";
-
-      const historyStr =
-        conversationHistory.length > 0
-          ? conversationHistory
-              .slice(-6)
-              .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text}`)
-              .join("\n")
-          : "None";
-
-      const prompt = `You are the intelligent omni-assistant for IV4N6Hub, a personal financial ledger, to-do, and memo manager.
+      const prompt = `You are the intelligent omni-assistant for IV4N6Hub (personal finance ledger, to-do, and memo manager).
 User message: "${text}"
-Current Date reference: ${today}
-Default Currency: ${defaultCurrency}
 
-Available User Financial Accounts:
-${accountListStr}
-
-Recent Conversation History:
-${historyStr}
-
-Available Financial Categories:
-${STANDARD_CATEGORIES.join(", ")}
-
-Analyze the user's intent and classify into one of the following:
-1. "EXPENSE" / "INCOME" / "TRANSFER":
-   - Logging money spent, received, or transferred between user accounts.
-    - Extract: amount (number), category (best match, or "Transfer" for TRANSFER), subCategory (if identifiable), description (concise item/merchant), currency, date (ISO YYYY-MM-DD), accountId (source/payment account ID from Available Accounts), and toAccountId (destination account ID when type is "TRANSFER", e.g. "从 Maybank 转 200 到 Touch n Go" -> accountId = Maybank ID, toAccountId = Touch n Go ID). If no account was mentioned, leave accountId/toAccountId as null.
-    - Specialized Category & SubCategory Mapping Rules:
-      * 汽车汽油费/打油: "打油", "汽油", "车油", "加油", "RON95", "RON97", "Shell", "Petronas", "Caltex", "Petron", "BHPetrol" -> Category: "Transport & Fuel", subCategory: "Petrol & Fuel (汽车汽油/打油)".
-      * 宵夜: "宵夜", "supper", "深夜外卖", "烧烤", "撸串", "lok lok", "深夜糖水" -> Category: "Food & Dining", subCategory: "Supper / Late-Night (宵夜)".
-      * 门票: "门票", "tickets", "电影票", "演唱会门票", "展会入场券", "主题乐园/环球影城门票" -> Category: "Entertainment & Leisure", subCategory: "Tickets & Passes (门票/票券)".
-      * 赌博/彩票: "赌博", "买字", "买万字", "4D", "Toto", "Magnum", "Damacai", "云顶", "Casino", "赌场", "打麻将输赢", "买球", "赌球", "跑马" -> Category: "Gambling & Lottery".
-    - Multi-turn understanding: If the Conversation History shows the assistant previously asked for the amount or account (e.g. "How much was lunch?"), combine the previous context with the user's current reply to complete the record!
-    - Language support: Mandarin Chinese (吃午餐25块 / 喝咖啡15.50 / 打油50 / 现金付了30), Cantonese, Malay (makan 12 ringgit), English. Convert spoken/written Chinese numerals (十五块半 -> 15.50, 二十五 -> 25).
-    - Generate a friendly replyMessage (e.g. "✅ 已记录午餐支出 RM 25.00 (现金钱包)" or "✅ Recorded $15.50 for Coffee.").
-
-2. "CLARIFICATION":
-   - The user clearly mentions a spending, purchase, or activity that costs money (e.g. "吃了火锅", "went to Starbucks", "bought new shoes", "paid parking", "吃午餐") BUT DID NOT specify an amount or price.
-   - Do NOT guess an amount of 0. Instead, set intent to "CLARIFICATION", isMissingDetails to true, missingFields to ["amount"].
-   - In replyMessage, generate a warm, polite question in the user's language asking how much it cost and which account was used (e.g. "午餐吃得很丰盛吧！🍽️ 请问一共消费了多少钱？是用现金还是银行卡支付的呢？").
-
-3. "TODO":
-   - A task, action item, or reminder to be done later.
-   - Examples: "提醒我明天下午3点买菜", "Remember to renew road tax next week", "Todo: send monthly tax file", "记得周五交水电费".
-   - Extract: todoTitle, todoDueDate (ISO YYYY-MM-DD or null), todoPriority ("HIGH" | "MEDIUM" | "LOW").
-   - Set replyMessage: concise confirmation (e.g. "📋 已为您添加待办任务：**买菜** (截止日期: 2026-09-10)！").
-
-4. "NOTE":
-   - A quick thought, idea, password, memo, or reference note.
-   - Examples: "记一下：门禁密码是8899", "Note: wifi password is ...", "备忘录：关于下周旅行的行李清单...".
-   - Extract: noteTitle, noteContent, noteCategory ("Personal" | "Work" | "Idea" | "General").
-   - Set replyMessage: concise confirmation (e.g. "📝 已保存便签：**门禁密码** 到灵感备忘录！").
-
-5. "CANCEL":
-   - The user wants to cancel, delete, or undo a recently recorded transaction, to-do task, or note.
-   - Examples: "cancel", "undo", "cancel last spend", "cancel my expense", "delete that note", "cancel todo", "取消", "撤销", "取消刚刚那笔", "删除刚才的便签", "不用记了", "删除刚才的待办".
-   - Extract cancelTarget: "TRANSACTION" | "TODO" | "NOTE" | "LAST".
-   - Set replyMessage: e.g. "🚫 正在为您取消最近的记录..."
-
-6. "UPDATE_TRANSACTION":
-   - The user is replying with additional details, tags, store name, payment account, or modifications for the transaction JUST discussed or logged in Recent Conversation History!
-   - Examples: "McDonald's #mcd", "#mcd", "是麦当劳", "加个tag #lunch", "用 Touch 'n Go", "是现金付的", "加上备注是请朋友吃", "改一下金额是35".
-   - CRITICAL: If the user is replying to add details, tags, or payment account to a transaction discussed in the conversation, DO NOT set intent to "EXPENSE" (as that creates a duplicate ledger entry). Instead, set intent to "UPDATE_TRANSACTION".
-   - Extract:
-     - description: updated description (e.g. "McDonald's #mcd")
-     - tags: any hashtag or tag mentioned (e.g. "#mcd", "#lunch")
-     - amount: amount (keep previous amount or new corrected amount)
-     - accountId / accountName: matched account if user mentioned one
-     - category: category (best match or keep previous)
-     - replyMessage: e.g. "✅ 已为您补充更新该笔消费：McDonald's #mcd"
-
-7. "DATA_QUERY":
-   - The user is asking a question about their financial data, spending stats, account balances, recent transactions, todos, or notes, OR asking to search/filter/summarize records!
-   - Examples: "我这个月花了多少钱？", "查一下最近5笔消费", "我打油和宵夜花了多少？", "目前各个账户余额多少？", "有哪些待办还没完成？", "How much did I spend on Food this month?", "Show my recent transactions".
-   - Set intent to "DATA_QUERY", amount to 0.
-
-Return ONLY a valid JSON conforming to this schema:
-{
-  "intent": "EXPENSE" | "INCOME" | "TRANSFER" | "TODO" | "NOTE" | "CLARIFICATION" | "CANCEL" | "UPDATE_TRANSACTION" | "DATA_QUERY",
-  "cancelTarget": "TRANSACTION" | "TODO" | "NOTE" | "LAST" or null,
-  "amount": number (positive float, 0 if not an expense or if missing),
-  "type": "EXPENSE" | "INCOME" | "TRANSFER",
-  "category": string,
-  "description": string,
-  "currency": string,
-  "date": string,
-  "tags": string or null,
-  "accountId": string or null,
-  "accountName": string or null,
-  "toAccountId": string or null,
-  "toAccountName": string or null,
-  "todoTitle": string or null,
-  "todoDueDate": string or null,
-  "todoPriority": "HIGH" | "MEDIUM" | "LOW" or null,
-  "noteTitle": string or null,
-  "noteContent": string or null,
-  "noteCategory": string or null,
-  "isMissingDetails": boolean,
-  "missingFields": string[],
-  "replyMessage": string,
-  "confidence": number
-}`;
+${buildOmniParseRules(today, defaultCurrency, accounts, conversationHistory, false)}`;
 
       const result = await generateContentWithFallback(genAI, apiKey, prompt, {
         responseMimeType: "application/json",
         temperature: 0.1,
+        maxOutputTokens: 2048,
+        timeoutMs: 12000,
       });
-      const responseText = cleanJsonText(result.response.text());
-      const parsed = JSON.parse(responseText);
+      const parsed = repairAndParseJson<any>(result.response.text());
+      const rawItems: any[] =
+        Array.isArray(parsed?.items) && parsed.items.length > 0 ? parsed.items : [parsed];
 
-      // Verify accountId and toAccountId against provided accounts list
-      let matchedAccountId = parsed.accountId || null;
-      let matchedAccountName = parsed.accountName || null;
-      if (matchedAccountId) {
-        const found = accounts.find((a) => a.id === matchedAccountId);
-        if (found) {
-          matchedAccountName = found.name;
-        } else {
-          matchedAccountId = null;
-        }
+      const normalized = rawItems.map((it) =>
+        normalizeParsedItem(it, accounts, defaultCurrency, today, text)
+      );
+
+      if (normalized.length > 1) {
+        return {
+          ...normalized[0],
+          replyMessage: parsed?.replyMessage || `已识别 ${normalized.length} 项内容`,
+          items: normalized,
+        };
       }
-
-      let matchedToAccountId = parsed.toAccountId || null;
-      let matchedToAccountName = parsed.toAccountName || null;
-      if (matchedToAccountId) {
-        const foundTo = accounts.find((a) => a.id === matchedToAccountId);
-        if (foundTo) {
-          matchedToAccountName = foundTo.name;
-        } else {
-          matchedToAccountId = null;
-        }
-      }
-
-      return {
-        amount: Math.abs(Number(parsed.amount) || 0),
-        type: parsed.type === "INCOME" ? "INCOME" : parsed.type === "TRANSFER" ? "TRANSFER" : "EXPENSE",
-        category:
-          parsed.type === "TRANSFER"
-            ? "Transfer"
-            : STANDARD_CATEGORIES.includes(parsed.category)
-            ? parsed.category
-            : "Other",
-        subCategory: parsed.subCategory || null,
-        description: parsed.description || text,
-        currency: parsed.currency || defaultCurrency,
-        date: parsed.date || today,
-        tags: parsed.tags || undefined,
-        confidence: Number(parsed.confidence) || 0.95,
-        accountId: matchedAccountId,
-        accountName: matchedAccountName,
-        toAccountId: matchedToAccountId,
-        toAccountName: matchedToAccountName,
-        intent: parsed.intent || (Number(parsed.amount) > 0 ? "EXPENSE" : "CLARIFICATION"),
-        isUpdate: parsed.intent === "UPDATE_TRANSACTION",
-        cancelTarget: parsed.cancelTarget || (parsed.intent === "CANCEL" ? "LAST" : undefined),
-        todoTitle: parsed.todoTitle || undefined,
-        todoDueDate: parsed.todoDueDate || undefined,
-        todoPriority: parsed.todoPriority || undefined,
-        noteTitle: parsed.noteTitle || undefined,
-        noteContent: parsed.noteContent || undefined,
-        noteCategory: parsed.noteCategory || undefined,
-        isMissingDetails: Boolean(parsed.isMissingDetails),
-        missingFields: Array.isArray(parsed.missingFields) ? parsed.missingFields : [],
-        replyMessage: parsed.replyMessage || (parsed.intent === "TODO" ? `📋 已记录待办：${parsed.todoTitle || text}` : `✅ 已记录 ${parsed.description || text}`),
-      };
+      return normalized[0];
     } catch (err) {
       console.warn("Gemini API call failed, falling back to heuristic parser:", err);
     }
   }
 
-  // Fallback Rule-Based Parser
   return fallbackHeuristicParser(text, defaultCurrency, accounts);
 }
 
@@ -672,7 +720,7 @@ export async function parseAudioWithAI(
   audioBase64: string,
   mimeType: string,
   userApiKey?: string,
-  defaultCurrency = "USD",
+  defaultCurrency = "MYR",
   accounts: SmartAccountInfo[] = [],
   conversationHistory: Array<{ role: "user" | "assistant"; text: string }> = []
 ): Promise<AIParsedExpense & { transcript?: string }> {
@@ -683,7 +731,7 @@ export async function parseAudioWithAI(
       amount: 0,
       type: "EXPENSE",
       category: "Other",
-      description: "Audio received (Add GEMINI_API_KEY in AI Settings to enable voice transcription)",
+      description: "Audio received (Add GEMINI_API_KEY in Settings to enable voice transcription)",
       currency: defaultCurrency,
       date: getTodayDateString(),
       confidence: 0.1,
@@ -696,86 +744,12 @@ export async function parseAudioWithAI(
   try {
     const genAI = new GoogleGenerativeAI(apiKey);
     const today = getTodayDateString();
+    const prompt = `Listen carefully to this user's voice message. It may contain ONE or MULTIPLE expenses, transfers, incomes, tasks/reminders, notes, cancellations, or questions in a single recording.
 
-    const accountListStr =
-      accounts.length > 0
-        ? accounts.map((a) => `- ID: "${a.id}", Name: "${a.name}" (${a.type || "ACCOUNT"})`).join("\n")
-        : "None configured";
+${buildOmniParseRules(today, defaultCurrency, accounts, conversationHistory, true)}
 
-    const historyStr =
-      conversationHistory.length > 0
-        ? conversationHistory
-            .slice(-6)
-            .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text}`)
-            .join("\n")
-        : "None";
-
-    const prompt = `Listen to this user's voice message.
-Current Date: ${today}
-Default Currency: ${defaultCurrency}
-
-Available User Accounts:
-${accountListStr}
-
-Recent Conversation History:
-${historyStr}
-
-Available Categories:
-${STANDARD_CATEGORIES.join(", ")}
-
-Analyze the spoken audio and classify user intent:
-1. "EXPENSE" / "INCOME" / "TRANSFER":
-   - Spoken transaction. Convert spoken numbers (二十五 -> 25, 五十 -> 50, 一百 -> 100, 十五块半 -> 15.50, 块/令吉 -> currency).
-   - Match spoken payment account against Available Accounts if mentioned (e.g. 现金, Maybank, 银行卡, touch n go).
-   - Specialized Category & SubCategory Mapping Rules:
-     * 汽车汽油费/打油: "打油", "汽油", "车油", "加油", "RON95", "RON97", "Shell", "Petronas", "Caltex", "Petron", "BHPetrol" -> Category: "Transport & Fuel", subCategory: "Petrol & Fuel (汽车汽油/打油)".
-     * 宵夜: "宵夜", "supper", "深夜外卖", "烧烤", "撸串", "lok lok", "深夜糖水" -> Category: "Food & Dining", subCategory: "Supper / Late-Night (宵夜)".
-     * 门票: "门票", "tickets", "电影票", "演唱会门票", "展会入场券", "主题乐园/环球影城门票" -> Category: "Entertainment & Leisure", subCategory: "Tickets & Passes (门票/票券)".
-     * 赌博/彩票: "赌博", "买字", "买万字", "4D", "Toto", "Magnum", "Damacai", "云顶", "Casino", "赌场", "打麻将输赢", "买球", "赌球", "跑马" -> Category: "Gambling & Lottery".
-2. "CLARIFICATION" (When speech is unclear, faint, noisy, or details are missing):
-   - CRITICAL: If the audio is faint, noisy, inaudible, silent, static, or speech is hard to detect:
-     * Set intent to "CLARIFICATION", transcript to "[语音不够清晰/杂音较多]", isMissingDetails to true.
-     * Set replyMessage to "抱歉，刚才的语音杂音较多或没能完全听清。🎤 请问您想记录多少金额的消费，或者需要提醒什么待办事项呢？请补充告诉我哦！".
-   - If user spoke about buying/eating something but did not say any price:
-     * Set intent to "CLARIFICATION", isMissingDetails to true, missingFields to ["amount"].
-     * Set replyMessage to "请问一共消费了多少钱呢？请告诉我具体金额以及付款账户（如现金、Maybank或Touch 'n Go）。".
-3. "TODO":
-   - User asks to be reminded of something or records a task (e.g. 提醒我明天买菜).
-4. "NOTE":
-   - User dictates a note or memo (e.g. 记一下密码是...).
-5. "CANCEL":
-   - User speaks to cancel, delete, or undo a recent spend, task, or note (e.g. 取消刚刚的记账, 撤销, 删掉刚才的便签, cancel that).
-6. "UPDATE_TRANSACTION":
-   - User is clarifying, adding details, tags, store name, or payment account to the transaction just discussed or logged in recent conversation history!
-   - Set intent to "UPDATE_TRANSACTION" instead of "EXPENSE".
-
-Extract and return ONLY a JSON object:
-{
-  "transcript": string (verbatim speech transcription in original language),
-  "intent": "EXPENSE" | "INCOME" | "TRANSFER" | "TODO" | "NOTE" | "CLARIFICATION" | "CANCEL" | "UPDATE_TRANSACTION",
-  "cancelTarget": "TRANSACTION" | "TODO" | "NOTE" | "LAST" or null,
-  "amount": number (0 if missing or not an expense),
-  "type": "EXPENSE" | "INCOME" | "TRANSFER",
-  "category": string,
-  "description": string,
-  "currency": string,
-  "date": string,
-  "tags": string or null,
-  "accountId": string or null,
-  "accountName": string or null,
-  "toAccountId": string or null,
-  "toAccountName": string or null,
-  "todoTitle": string or null,
-  "todoDueDate": string or null,
-  "todoPriority": "HIGH" | "MEDIUM" | "LOW" or null,
-  "noteTitle": string or null,
-  "noteContent": string or null,
-  "noteCategory": string or null,
-  "isMissingDetails": boolean,
-  "missingFields": string[],
-  "replyMessage": string,
-  "confidence": number
-}`;
+CRITICAL AUDIO RULE:
+- If the audio is faint, noisy, silent, or completely unintelligible, return transcript: "[语音不够清晰/杂音较多]" and a single item with intent: "CLARIFICATION", isMissingDetails: true, replyMessage: "抱歉，刚才的语音杂音较多或没能听清，请重新说一遍或直接打字告诉我。".`;
 
     const cleanMime = (mimeType || "audio/webm").split(";")[0].trim();
     const audioPart = {
@@ -788,20 +762,34 @@ Extract and return ONLY a JSON object:
     const result = await generateContentWithFallback(genAI, apiKey, [prompt, audioPart], {
       responseMimeType: "application/json",
       temperature: 0.1,
+      maxOutputTokens: 2048,
+      timeoutMs: 18000,
     });
-    const responseText = cleanJsonText(result.response.text());
-    const parsed = JSON.parse(responseText);
+    const parsed = repairAndParseJson<any>(result.response.text());
+    const transcript = String(parsed?.transcript || "").trim();
+    const rawItems: any[] =
+      Array.isArray(parsed?.items) && parsed.items.length > 0 ? parsed.items : [parsed];
 
-    // Check for unclear or hard-to-detect audio transcript
+    const normalized = rawItems.map((it) =>
+      normalizeParsedItem(it, accounts, defaultCurrency, today, transcript || "Voice input", transcript)
+    );
+
     const isUnclearSpeech =
-      !parsed.transcript ||
-      parsed.transcript.trim() === "" ||
-      parsed.transcript.includes("inaudible") ||
-      parsed.transcript.includes("unclear") ||
-      parsed.transcript.includes("杂音") ||
-      (Number(parsed.confidence) < 0.45 && Number(parsed.amount) === 0);
+      !transcript ||
+      transcript.includes("inaudible") ||
+      transcript.includes("unclear") ||
+      transcript.includes("杂音");
 
-    if (isUnclearSpeech && parsed.intent !== "CANCEL" && !parsed.todoTitle && !parsed.noteTitle) {
+    const hasActionable = normalized.some(
+      (it) =>
+        it.amount > 0 ||
+        it.intent === "CANCEL" ||
+        it.intent === "DATA_QUERY" ||
+        Boolean(it.todoTitle) ||
+        Boolean(it.noteTitle)
+    );
+
+    if (isUnclearSpeech && !hasActionable) {
       return {
         amount: 0,
         type: "EXPENSE",
@@ -810,52 +798,26 @@ Extract and return ONLY a JSON object:
         currency: defaultCurrency,
         date: today,
         confidence: 0.3,
-        transcript: parsed.transcript || "[语音不够清晰/杂音较多]",
+        transcript: transcript || "[语音不够清晰/杂音较多]",
         intent: "CLARIFICATION",
         isMissingDetails: true,
         missingFields: ["amount", "description"],
         replyMessage:
-          parsed.replyMessage ||
-          "抱歉，刚才的语音稍微有点不太清楚或杂音较多，没能完全听清。🎤 请问您想记录多少金额的消费，或者需要提醒什么待办事项呢？请补充打字或重新说一遍哦！",
+          parsed?.replyMessage ||
+          "抱歉，刚才的语音不够清晰或杂音较多，请补充打字或重新说一遍。",
       };
     }
 
-    let matchedAccountId = parsed.accountId || null;
-    let matchedAccountName = parsed.accountName || null;
-    if (matchedAccountId) {
-      const found = accounts.find((a) => a.id === matchedAccountId);
-      if (found) {
-        matchedAccountName = found.name;
-      } else {
-        matchedAccountId = null;
-      }
+    if (normalized.length > 1) {
+      return {
+        ...normalized[0],
+        transcript,
+        replyMessage: parsed?.replyMessage || `已识别语音中的 ${normalized.length} 项内容`,
+        items: normalized,
+      };
     }
 
-    return {
-      amount: Math.abs(Number(parsed.amount) || 0),
-      type: parsed.type === "INCOME" ? "INCOME" : parsed.type === "TRANSFER" ? "TRANSFER" : "EXPENSE",
-      category: STANDARD_CATEGORIES.includes(parsed.category) ? parsed.category : "Other",
-      description: parsed.description || parsed.transcript || "Voice input",
-      currency: parsed.currency || defaultCurrency,
-      date: parsed.date || today,
-      tags: parsed.tags || undefined,
-      confidence: Number(parsed.confidence) || 0.9,
-      transcript: parsed.transcript || "",
-      accountId: matchedAccountId,
-      accountName: matchedAccountName,
-      intent: parsed.intent || (Number(parsed.amount) > 0 ? "EXPENSE" : "CLARIFICATION"),
-      isUpdate: parsed.intent === "UPDATE_TRANSACTION",
-      cancelTarget: parsed.cancelTarget || (parsed.intent === "CANCEL" ? "LAST" : undefined),
-      todoTitle: parsed.todoTitle || undefined,
-      todoDueDate: parsed.todoDueDate || undefined,
-      todoPriority: parsed.todoPriority || undefined,
-      noteTitle: parsed.noteTitle || undefined,
-      noteContent: parsed.noteContent || undefined,
-      noteCategory: parsed.noteCategory || undefined,
-      isMissingDetails: Boolean(parsed.isMissingDetails),
-      missingFields: Array.isArray(parsed.missingFields) ? parsed.missingFields : [],
-      replyMessage: parsed.replyMessage || (parsed.transcript ? `🎙️ 听取内容: "${parsed.transcript}"` : "已处理语音。"),
-    };
+    return normalized[0];
   } catch (err: any) {
     console.warn("Gemini Audio error or timeout, gracefully asking user for details:", err);
     return {
@@ -871,7 +833,7 @@ Extract and return ONLY a JSON object:
       isMissingDetails: true,
       missingFields: ["amount", "description"],
       replyMessage:
-        "抱歉，刚才语音分析稍有延迟或声音没能听清。🎤 请问这笔消费是多少钱、在哪消费的？或者您需要记录什么待办？请补充打字或重新说一遍，我立即为您记下！😊",
+        "抱歉，刚才语音分析超时或声音没能听清，请补充打字或重新说一遍。",
     };
   }
 }

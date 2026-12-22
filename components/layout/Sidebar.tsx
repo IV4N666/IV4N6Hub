@@ -45,8 +45,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenAddModal }) => {
       icon: StickyNote,
     },
     {
-      name: "WhatsApp AI Hub",
-      path: "/whatsapp-hub",
+      name: "AI Chat",
+      path: "/ai-chat",
       icon: MessageSquare,
     },
     {

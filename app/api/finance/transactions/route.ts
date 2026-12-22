@@ -28,7 +28,13 @@ export async function GET(request: NextRequest) {
       where.type = type;
     }
     if (source && source !== "ALL") {
-      where.source = source;
+      if (source === "AI_CHAT") {
+        where.source = { in: ["AI_CHAT", "WHATSAPP_TEXT"] };
+      } else if (source === "AI_VOICE") {
+        where.source = { in: ["AI_VOICE", "WHATSAPP_VOICE"] };
+      } else {
+        where.source = source;
+      }
     }
     const andConditions: any[] = [];
 

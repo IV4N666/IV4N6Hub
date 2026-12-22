@@ -2,6 +2,8 @@ export type TransactionType = "EXPENSE" | "INCOME" | "TRANSFER";
 
 export type TransactionSource =
   | "WEB_MANUAL"
+  | "AI_CHAT"
+  | "AI_VOICE"
   | "WHATSAPP_TEXT"
   | "WHATSAPP_VOICE"
   | "API"
@@ -213,5 +215,7 @@ export interface AIParsedExpense {
   cancelTarget?: "TRANSACTION" | "TODO" | "NOTE" | "LAST";
   isMissingDetails?: boolean;
   missingFields?: string[];
+  transcript?: string;
+  items?: AIParsedExpense[];
 }
 
