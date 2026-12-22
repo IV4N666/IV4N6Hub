@@ -18,6 +18,7 @@ import {
   Grid,
   Settings,
   Command,
+  Smartphone,
 } from "lucide-react";
 
 interface HeaderProps {
@@ -64,6 +65,14 @@ export const Header: React.FC<HeaderProps> = ({
   const pathname = usePathname();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isStandalone, setIsStandalone] = useState(false);
+
+  useEffect(() => {
+    setIsStandalone(
+      window.matchMedia("(display-mode: standalone)").matches ||
+        (window.navigator as Navigator & { standalone?: boolean }).standalone === true
+    );
+  }, []);
 
   // Close mobile drawer on route change
   useEffect(() => {
@@ -102,7 +111,11 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <>
-      <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between gap-2 border-b border-slate-800 bg-[#090d16]/95 px-3 sm:px-6">
+      <header
+        style={{ paddingTop: "env(safe-area-inset-top)" }}
+        className="sticky top-0 z-30 w-full border-b border-slate-800 bg-[#090d16]/95"
+      >
+        <div className="flex h-16 w-full items-center justify-between gap-2 px-3 sm:px-6">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           {/* Mobile Hamburger Menu Button */}
           <button
@@ -201,6 +214,7 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Isolated Clock */}
           <HeaderClock />
         </div>
+        </div>
       </header>
 
       {/* Mobile Slide-Over Navigation Drawer */}
@@ -220,7 +234,13 @@ export const Header: React.FC<HeaderProps> = ({
           />
 
           {/* Drawer panel */}
-          <div className="relative z-10 flex w-4/5 max-w-xs flex-1 flex-col bg-[#090d16] border-r border-slate-800 p-5 shadow-2xl">
+          <div
+            style={{
+              paddingTop: "calc(1.25rem + env(safe-area-inset-top))",
+              paddingBottom: "calc(1.25rem + env(safe-area-inset-bottom))",
+            }}
+            className="relative z-10 flex w-4/5 max-w-xs flex-1 flex-col bg-[#090d16] border-r border-slate-800 px-5 shadow-2xl"
+          >
             <div className="flex items-center justify-between border-b border-slate-800 pb-4">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white">
@@ -267,6 +287,22 @@ export const Header: React.FC<HeaderProps> = ({
                 );
               })}
             </nav>
+
+            {!isStandalone && (
+              <div className="border-t border-slate-800 pt-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    window.dispatchEvent(new CustomEvent("iv4n6hub:open-install"));
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600/15 hover:bg-blue-600/25 border border-blue-500/35 px-3 py-2.5 text-xs font-semibold text-blue-300 transition-colors"
+                >
+                  <Smartphone className="h-4 w-4" />
+                  <span>添加到手机桌面 (App)</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

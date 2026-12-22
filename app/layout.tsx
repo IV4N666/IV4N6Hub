@@ -8,6 +8,7 @@ import { Sidebar } from "@/components/layout/Sidebar";
 import { MobileNav } from "@/components/layout/MobileNav";
 import { AddTransactionModal } from "@/components/finance/AddTransactionModal";
 import { GlobalAIQuickBar } from "@/components/layout/GlobalAIQuickBar";
+import { PwaSetup } from "@/components/layout/PwaSetup";
 
 export default function RootLayout({
   children,
@@ -60,11 +61,14 @@ export default function RootLayout({
           name="description"
           content="IV4N6Hub is a personal MYR multi-account finance ledger with WhatsApp AI and receipt OCR capture."
         />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <link rel="manifest" href="/manifest.json" />
         <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+        <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
         <meta name="theme-color" content="#090d16" />
+        <meta name="mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-title" content="IV4N6Hub" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
       </head>
       <body className="min-h-screen bg-[#090d16] text-slate-100 antialiased selection:bg-blue-600 selection:text-white relative overflow-x-hidden">
@@ -99,6 +103,7 @@ export default function RootLayout({
             />
           </div>
         )}
+        <PwaSetup />
       </body>
     </html>
   );

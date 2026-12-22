@@ -48,8 +48,10 @@ export const MobileNav: React.FC<MobileNavProps> = ({ onOpenAddModal }) => {
   return (
     <nav
       aria-label="Bottom navigation"
-      className="fixed bottom-0 left-0 right-0 z-40 flex h-16 items-center justify-around border-t border-slate-800 bg-[#0b101d] px-2 md:hidden"
+      style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+      className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-800 bg-[#0b101d] md:hidden"
     >
+      <div className="flex h-16 items-center justify-around px-2">
       {leftNavItems.map((item) => {
         const isActive = pathname === item.path;
         const Icon = item.icon;
@@ -106,6 +108,7 @@ export const MobileNav: React.FC<MobileNavProps> = ({ onOpenAddModal }) => {
           </Link>
         );
       })}
+      </div>
     </nav>
   );
 };

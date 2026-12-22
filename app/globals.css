@@ -82,6 +82,14 @@ body {
   outline-offset: 2px;
 }
 
+/* Native feel in standalone PWA mode */
+@media (display-mode: standalone) {
+  html,
+  body {
+    overscroll-behavior-y: none;
+  }
+}
+
 /* Honor system reduced-motion preference */
 @media (prefers-reduced-motion: reduce) {
   *,
