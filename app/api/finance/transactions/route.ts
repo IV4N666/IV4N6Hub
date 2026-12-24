@@ -14,7 +14,7 @@ import {
   parseSafeLimit,
   handleApiError,
 } from "@/lib/api-utils";
-import { DEFAULT_CURRENCY } from "@/lib/constants";
+import { DEFAULT_CURRENCY, VALID_TAX_CATEGORY_CODES } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +32,8 @@ export async function GET(request: NextRequest) {
     const tag = searchParams.get("tag");
     const query = searchParams.get("q");
     const month = searchParams.get("month");
+    const taxCategory = searchParams.get("taxCategory");
+    const taxOnly = searchParams.get("taxOnly") === "true";
     const limit = parseSafeLimit(searchParams.get("limit"), 100, 500);
     const offsetRaw = parseInt(searchParams.get("offset") || "0", 10);
     const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? offsetRaw : 0;
@@ -74,6 +76,11 @@ export async function GET(request: NextRequest) {
     if (month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
       const { start, end } = getMytMonthRange(month);
       where.date = { gte: start, lte: end };
+    }
+    if (taxCategory && taxCategory !== "ALL") {
+      where.taxCategory = taxCategory;
+    } else if (taxOnly) {
+      where.taxCategory = { not: null };
     }
 
     const [transactions, total] = await Promise.all([
@@ -128,6 +135,10 @@ export async function POST(request: NextRequest) {
       source: body.source || "WEB_MANUAL",
       rawInput: body.rawInput || null,
       currency: body.currency || DEFAULT_CURRENCY,
+      taxCategory:
+        typeof body.taxCategory === "string" && VALID_TAX_CATEGORY_CODES.has(body.taxCategory)
+          ? body.taxCategory
+          : null,
       accountId: body.accountId || null,
       toAccountId: body.toAccountId || null,
       date: parsedDate,
@@ -182,6 +193,12 @@ export async function PUT(request: NextRequest) {
       subCategory: body.subCategory,
       tags: body.tags,
       description: body.description,
+      taxCategory:
+        body.taxCategory === undefined
+          ? undefined
+          : typeof body.taxCategory === "string" && VALID_TAX_CATEGORY_CODES.has(body.taxCategory)
+          ? body.taxCategory
+          : null,
       accountId: body.accountId,
       toAccountId: body.toAccountId,
       date,

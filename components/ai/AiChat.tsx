@@ -20,6 +20,8 @@ import {
   HelpCircle,
   RotateCcw,
   Settings,
+  Pencil,
+  Check,
 } from "lucide-react";
 import { formatCurrency, getCategoryMeta, CATEGORY_DEFINITIONS } from "@/lib/category-meta";
 import { emitAppRefresh } from "@/lib/constants";
@@ -124,6 +126,8 @@ interface BatchResultItem {
     description: string;
     currency: string;
     type: string;
+    accountId?: string | null;
+    toAccountId?: string | null;
     accountName?: string | null;
     toAccountName?: string | null;
     todoTitle?: string;
@@ -150,6 +154,8 @@ interface ChatMessage {
     currency: string;
     type: string;
     tags?: string;
+    accountId?: string | null;
+    toAccountId?: string | null;
     accountName?: string | null;
     toAccountName?: string | null;
     todoTitle?: string;
@@ -194,6 +200,21 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
   const [importingSingleKey, setImportingSingleKey] = useState<string | null>(null);
   const [syncingKey, setSyncingKey] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [accounts, setAccounts] = useState<Array<{ id: string; name: string; type: string; currency: string }>>([]);
+  const [editingTx, setEditingTx] = useState<{
+    key: string; // msgId or `${msgId}:${batchItemId}`
+    msgId: string;
+    batchItemId?: string;
+    transactionId: string;
+    type: string;
+    amount: string;
+    category: string;
+    description: string;
+    accountId: string;
+    toAccountId: string;
+    saving: boolean;
+    error: string;
+  } | null>(null);
 
   // Manual fallback modal
   const [manualModal, setManualModal] = useState<{
@@ -261,12 +282,39 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
     }
   }, [messages, isProcessing, hydrated]);
 
-  // Clean up mic stream & timer on unmount
+  // Clean up mic stream & timer on unmount; load accounts for inline card editing
   useEffect(() => {
+    const ctrl = new AbortController();
+    fetch("/api/finance/accounts", { signal: ctrl.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.success && Array.isArray(d.accounts)) {
+          setAccounts(d.accounts);
+        }
+      })
+      .catch(() => {});
+
     return () => {
+      ctrl.abort();
       if (timerRef.current) clearInterval(timerRef.current);
       streamRef.current?.getTracks().forEach((t) => t.stop());
     };
+  }, []);
+
+  // Support PWA shortcut `/ai-chat?mic=1` to immediately launch voice recording
+  const micAutoStartedRef = useRef(false);
+  useEffect(() => {
+    if (micAutoStartedRef.current) return;
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("mic") === "1") {
+      micAutoStartedRef.current = true;
+      params.delete("mic");
+      const cleanUrl = params.toString() ? `${window.location.pathname}?${params}` : window.location.pathname;
+      window.history.replaceState({}, "", cleanUrl);
+      void startRecording();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const notifyRefresh = () => emitAppRefresh();
@@ -320,7 +368,13 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
         transactionId: r.transaction?.id,
         todoId: r.todo?.id,
         noteId: r.note?.id,
-        parsed: r.parsed,
+        parsed: r.parsed
+          ? {
+              ...r.parsed,
+              accountId: r.transaction?.accountId ?? r.parsed.accountId ?? null,
+              toAccountId: r.transaction?.toAccountId ?? r.parsed.toAccountId ?? null,
+            }
+          : r.parsed,
       }));
       appendBot({
         text: data.message || `已一次处理 ${batchResults.length} 项`,
@@ -360,6 +414,8 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
           currency: p.currency || currency,
           type: p.type || "EXPENSE",
           tags: p.tags,
+          accountId: data.transaction?.accountId ?? p.accountId ?? null,
+          toAccountId: data.transaction?.toAccountId ?? p.toAccountId ?? null,
           accountName: p.accountName,
           toAccountName: p.toAccountName,
         },
@@ -420,6 +476,8 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
           currency: p.currency || currency,
           type: p.type,
           tags: p.tags,
+          accountId: data.transaction?.accountId ?? p.accountId ?? null,
+          toAccountId: data.transaction?.toAccountId ?? p.toAccountId ?? null,
           accountName: p.accountName,
           toAccountName: p.toAccountName,
         },
@@ -862,6 +920,142 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
     }
   }, [syncingKey, appendBot, handleAuthExpired]);
 
+  // --- Inline edit for any saved transaction card (single or MULTI batch item) ---
+  const openInlineEdit = (params: {
+    key: string;
+    msgId: string;
+    batchItemId?: string;
+    transactionId: string;
+    type?: string;
+    amount: number;
+    category: string;
+    description: string;
+    accountId?: string | null;
+    toAccountId?: string | null;
+    accountName?: string | null;
+    toAccountName?: string | null;
+  }) => {
+    const resolvedAccountId =
+      params.accountId ||
+      (params.accountName ? accounts.find((a) => a.name === params.accountName)?.id : "") ||
+      "";
+    const resolvedToAccountId =
+      params.toAccountId ||
+      (params.toAccountName ? accounts.find((a) => a.name === params.toAccountName)?.id : "") ||
+      "";
+    setEditingTx({
+      key: params.key,
+      msgId: params.msgId,
+      batchItemId: params.batchItemId,
+      transactionId: params.transactionId,
+      type: params.type || "EXPENSE",
+      amount: String(params.amount),
+      category: params.category || "Other",
+      description: params.description || "",
+      accountId: resolvedAccountId,
+      toAccountId: resolvedToAccountId,
+      saving: false,
+      error: "",
+    });
+  };
+
+  const handleSaveInlineEdit = async () => {
+    if (!editingTx || editingTx.saving) return;
+    const numAmt = Number(editingTx.amount);
+    if (!Number.isFinite(numAmt) || numAmt <= 0) {
+      setEditingTx((s) => (s ? { ...s, error: "请输入大于 0 的有效金额" } : null));
+      return;
+    }
+    if (
+      editingTx.type === "TRANSFER" &&
+      (!editingTx.accountId || !editingTx.toAccountId || editingTx.accountId === editingTx.toAccountId)
+    ) {
+      setEditingTx((s) => (s ? { ...s, error: "转账必须选择两个不同的账户" } : null));
+      return;
+    }
+
+    setEditingTx((s) => (s ? { ...s, saving: true, error: "" } : null));
+    try {
+      const res = await fetch("/api/finance/transactions", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: editingTx.transactionId,
+          amount: numAmt,
+          type: editingTx.type,
+          category: editingTx.type === "TRANSFER" ? "Transfer" : editingTx.category,
+          description: editingTx.description.trim() || editingTx.category,
+          accountId: editingTx.accountId || null,
+          toAccountId: editingTx.type === "TRANSFER" ? editingTx.toAccountId || null : null,
+        }),
+      });
+      const data = await safeReadJson(res);
+      if (handleAuthExpired(data?.error, res.status)) return;
+      if (!res.ok || !data?.success) {
+        setEditingTx((s) => (s ? { ...s, saving: false, error: data?.error || "保存失败，请重试" } : null));
+        return;
+      }
+
+      const accName = accounts.find((a) => a.id === editingTx.accountId)?.name || null;
+      const toAccName =
+        editingTx.type === "TRANSFER"
+          ? accounts.find((a) => a.id === editingTx.toAccountId)?.name || null
+          : null;
+      const finalCategory = editingTx.type === "TRANSFER" ? "Transfer" : editingTx.category;
+      const finalDesc = editingTx.description.trim() || finalCategory;
+
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== editingTx.msgId) return m;
+          if (editingTx.batchItemId && m.batchResults) {
+            return {
+              ...m,
+              batchResults: m.batchResults.map((b) =>
+                b.id === editingTx.batchItemId && b.parsed
+                  ? {
+                      ...b,
+                      parsed: {
+                        ...b.parsed,
+                        amount: numAmt,
+                        category: finalCategory,
+                        description: finalDesc,
+                        accountId: editingTx.accountId || null,
+                        toAccountId: editingTx.type === "TRANSFER" ? editingTx.toAccountId || null : null,
+                        accountName: accName,
+                        toAccountName: toAccName,
+                      },
+                    }
+                  : b
+              ),
+            };
+          }
+          if (m.parsedData) {
+            return {
+              ...m,
+              status: "UPDATED",
+              parsedData: {
+                ...m.parsedData,
+                amount: numAmt,
+                category: finalCategory,
+                description: finalDesc,
+                accountId: editingTx.accountId || null,
+                toAccountId: editingTx.type === "TRANSFER" ? editingTx.toAccountId || null : null,
+                accountName: accName,
+                toAccountName: toAccName,
+              },
+            };
+          }
+          return m;
+        })
+      );
+
+      setEditingTx(null);
+      notifyRefresh();
+    } catch {
+      setEditingTx((s) => (s ? { ...s, saving: false, error: "网络异常，请重试" } : null));
+    }
+  };
+
   // --- Undo individual item inside a MULTI batch ---
   const handleUndoBatchItem = async (
     msgId: string,
@@ -1193,23 +1387,140 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                         <p className="text-[11px] text-slate-400 italic">语音识别：“{msg.transcript}”</p>
                       )}
 
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
-                        <Link href="/transactions" className="text-[11px] font-semibold text-blue-400 hover:underline flex items-center gap-1">
-                          <span>查看明细</span>
-                          <ArrowUpRight className="h-3 w-3" />
-                        </Link>
-                        {msg.transactionId && (
-                          <button
-                            type="button"
-                            onClick={() => handleUndoItem(msg.id, "TRANSACTION", msg.transactionId)}
-                            disabled={cancellingId === msg.id}
-                            className="flex items-center gap-1 rounded-md bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 px-2 py-0.5 text-[10px] font-semibold text-rose-300"
-                          >
-                            <Trash2 className="h-2.5 w-2.5" />
-                            <span>{cancellingId === msg.id ? "撤销中..." : "撤销"}</span>
-                          </button>
-                        )}
-                      </div>
+                      {editingTx?.key === msg.id ? (
+                        <div className="rounded-xl bg-[#090d16] p-3 border border-blue-500/40 space-y-2 text-xs">
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[10px] text-slate-400 mb-1">金额</label>
+                              <input
+                                type="number"
+                                step="0.01"
+                                value={editingTx.amount}
+                                onChange={(e) => setEditingTx((s) => (s ? { ...s, amount: e.target.value } : null))}
+                                className="w-full rounded-lg border border-slate-700 bg-[#111827] px-2.5 py-1.5 text-xs font-bold text-white"
+                              />
+                            </div>
+                            {editingTx.type !== "TRANSFER" && (
+                              <div>
+                                <label className="block text-[10px] text-slate-400 mb-1">分类</label>
+                                <select
+                                  value={editingTx.category}
+                                  onChange={(e) => setEditingTx((s) => (s ? { ...s, category: e.target.value } : null))}
+                                  className="w-full rounded-lg border border-slate-700 bg-[#111827] px-2 py-1.5 text-xs text-white"
+                                >
+                                  {Object.keys(CATEGORY_DEFINITIONS).map((cat) => (
+                                    <option key={cat} value={cat}>{cat}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-400 mb-1">说明</label>
+                            <input
+                              type="text"
+                              value={editingTx.description}
+                              onChange={(e) => setEditingTx((s) => (s ? { ...s, description: e.target.value } : null))}
+                              className="w-full rounded-lg border border-slate-700 bg-[#111827] px-2.5 py-1.5 text-xs text-white"
+                            />
+                          </div>
+                          <div className={`grid gap-2 ${editingTx.type === "TRANSFER" ? "grid-cols-2" : "grid-cols-1"}`}>
+                            <div>
+                              <label className="block text-[10px] text-slate-400 mb-1">
+                                {editingTx.type === "TRANSFER" ? "转出账户" : "账户"}
+                              </label>
+                              <select
+                                value={editingTx.accountId}
+                                onChange={(e) => setEditingTx((s) => (s ? { ...s, accountId: e.target.value } : null))}
+                                className="w-full rounded-lg border border-slate-700 bg-[#111827] px-2 py-1.5 text-xs text-white"
+                              >
+                                <option value="">未指定</option>
+                                {accounts.map((a) => (
+                                  <option key={a.id} value={a.id}>{a.name}</option>
+                                ))}
+                              </select>
+                            </div>
+                            {editingTx.type === "TRANSFER" && (
+                              <div>
+                                <label className="block text-[10px] text-slate-400 mb-1">转入账户</label>
+                                <select
+                                  value={editingTx.toAccountId}
+                                  onChange={(e) => setEditingTx((s) => (s ? { ...s, toAccountId: e.target.value } : null))}
+                                  className="w-full rounded-lg border border-slate-700 bg-[#111827] px-2 py-1.5 text-xs text-white"
+                                >
+                                  <option value="">选择目标账户</option>
+                                  {accounts.map((a) => (
+                                    <option key={a.id} value={a.id}>{a.name}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+                          </div>
+                          {editingTx.error && (
+                            <p className="text-[10px] text-rose-400">{editingTx.error}</p>
+                          )}
+                          <div className="flex items-center justify-end gap-1.5 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => setEditingTx(null)}
+                              className="rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1 text-[11px] text-slate-300"
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleSaveInlineEdit}
+                              disabled={editingTx.saving}
+                              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 hover:bg-blue-500 px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-50"
+                            >
+                              <Check className="h-3 w-3" />
+                              <span>{editingTx.saving ? "保存中..." : "保存"}</span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
+                          <Link href="/transactions" className="text-[11px] font-semibold text-blue-400 hover:underline flex items-center gap-1">
+                            <span>查看明细</span>
+                            <ArrowUpRight className="h-3 w-3" />
+                          </Link>
+                          {msg.transactionId && (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openInlineEdit({
+                                    key: msg.id,
+                                    msgId: msg.id,
+                                    transactionId: msg.transactionId!,
+                                    type: msg.parsedData?.type,
+                                    amount: msg.parsedData?.amount || 0,
+                                    category: msg.parsedData?.category || "Other",
+                                    description: msg.parsedData?.description || "",
+                                    accountId: msg.parsedData?.accountId,
+                                    toAccountId: msg.parsedData?.toAccountId,
+                                    accountName: msg.parsedData?.accountName,
+                                    toAccountName: msg.parsedData?.toAccountName,
+                                  })
+                                }
+                                className="flex items-center gap-1 rounded-md bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 px-2 py-0.5 text-[10px] font-semibold text-blue-300"
+                              >
+                                <Pencil className="h-2.5 w-2.5" />
+                                <span>微调</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleUndoItem(msg.id, "TRANSACTION", msg.transactionId)}
+                                disabled={cancellingId === msg.id}
+                                className="flex items-center gap-1 rounded-md bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 px-2 py-0.5 text-[10px] font-semibold text-rose-300"
+                              >
+                                <Trash2 className="h-2.5 w-2.5" />
+                                <span>{cancellingId === msg.id ? "撤销中..." : "撤销"}</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1385,27 +1696,119 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                               </div>
 
                               {isTx && item.parsed && (
-                                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                                  <span className="truncate">
-                                    {item.parsed.category}
-                                    {item.parsed.type === "TRANSFER" && (item.parsed.accountName || item.parsed.toAccountName)
-                                      ? ` · ${item.parsed.accountName || "?"} → ${item.parsed.toAccountName || "?"}`
-                                      : item.parsed.accountName
-                                      ? ` · ${item.parsed.accountName}`
-                                      : ""}
-                                  </span>
-                                  {canUndo && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleUndoBatchItem(msg.id, item)}
-                                      disabled={cancellingId === undoKey}
-                                      className="flex items-center gap-0.5 text-[10px] text-rose-400 hover:text-rose-300 shrink-0"
-                                    >
-                                      <Trash2 className="h-2.5 w-2.5" />
-                                      <span>{cancellingId === undoKey ? "撤销中" : "撤销"}</span>
-                                    </button>
+                                <div className="space-y-2">
+                                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                                    <span className="truncate">
+                                      {item.parsed.category}
+                                      {item.parsed.type === "TRANSFER" && (item.parsed.accountName || item.parsed.toAccountName)
+                                        ? ` · ${item.parsed.accountName || "?"} → ${item.parsed.toAccountName || "?"}`
+                                        : item.parsed.accountName
+                                        ? ` · ${item.parsed.accountName}`
+                                        : ""}
+                                    </span>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      {canUndo && item.transactionId && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            openInlineEdit({
+                                              key: undoKey,
+                                              msgId: msg.id,
+                                              batchItemId: item.id,
+                                              transactionId: item.transactionId!,
+                                              type: item.parsed?.type,
+                                              amount: item.parsed?.amount || 0,
+                                              category: item.parsed?.category || "Other",
+                                              description: item.parsed?.description || "",
+                                              accountId: item.parsed?.accountId,
+                                              toAccountId: item.parsed?.toAccountId,
+                                              accountName: item.parsed?.accountName,
+                                              toAccountName: item.parsed?.toAccountName,
+                                            })
+                                          }
+                                          className="flex items-center gap-0.5 text-[10px] text-blue-400 hover:text-blue-300"
+                                        >
+                                          <Pencil className="h-2.5 w-2.5" />
+                                          <span>微调</span>
+                                        </button>
+                                      )}
+                                      {canUndo && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleUndoBatchItem(msg.id, item)}
+                                          disabled={cancellingId === undoKey}
+                                          className="flex items-center gap-0.5 text-[10px] text-rose-400 hover:text-rose-300"
+                                        >
+                                          <Trash2 className="h-2.5 w-2.5" />
+                                          <span>{cancellingId === undoKey ? "撤销中" : "撤销"}</span>
+                                        </button>
+                                      )}
+                                      {item.cancelled && <span className="text-[10px] text-rose-400">已撤销</span>}
+                                    </div>
+                                  </div>
+
+                                  {editingTx?.key === undoKey && (
+                                    <div className="rounded-lg bg-[#111827] p-2.5 border border-blue-500/40 space-y-2 text-[11px]">
+                                      <div className="grid grid-cols-2 gap-1.5">
+                                        <input
+                                          type="number"
+                                          step="0.01"
+                                          value={editingTx.amount}
+                                          onChange={(e) => setEditingTx((s) => (s ? { ...s, amount: e.target.value } : null))}
+                                          placeholder="金额"
+                                          className="rounded border border-slate-700 bg-[#090d16] px-2 py-1 text-white font-bold"
+                                        />
+                                        {editingTx.type !== "TRANSFER" && (
+                                          <select
+                                            value={editingTx.category}
+                                            onChange={(e) => setEditingTx((s) => (s ? { ...s, category: e.target.value } : null))}
+                                            className="rounded border border-slate-700 bg-[#090d16] px-1.5 py-1 text-white"
+                                          >
+                                            {Object.keys(CATEGORY_DEFINITIONS).map((cat) => (
+                                              <option key={cat} value={cat}>{cat}</option>
+                                            ))}
+                                          </select>
+                                        )}
+                                      </div>
+                                      <div className="grid grid-cols-2 gap-1.5">
+                                        <input
+                                          type="text"
+                                          value={editingTx.description}
+                                          onChange={(e) => setEditingTx((s) => (s ? { ...s, description: e.target.value } : null))}
+                                          placeholder="说明"
+                                          className="rounded border border-slate-700 bg-[#090d16] px-2 py-1 text-white"
+                                        />
+                                        <select
+                                          value={editingTx.accountId}
+                                          onChange={(e) => setEditingTx((s) => (s ? { ...s, accountId: e.target.value } : null))}
+                                          className="rounded border border-slate-700 bg-[#090d16] px-1.5 py-1 text-white"
+                                        >
+                                          <option value="">账户未指定</option>
+                                          {accounts.map((a) => (
+                                            <option key={a.id} value={a.id}>{a.name}</option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                      {editingTx.error && <p className="text-[10px] text-rose-400">{editingTx.error}</p>}
+                                      <div className="flex justify-end gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingTx(null)}
+                                          className="rounded bg-slate-800 px-2 py-0.5 text-[10px] text-slate-300"
+                                        >
+                                          取消
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={handleSaveInlineEdit}
+                                          disabled={editingTx.saving}
+                                          className="rounded bg-blue-600 px-2 py-0.5 text-[10px] font-semibold text-white disabled:opacity-50"
+                                        >
+                                          {editingTx.saving ? "保存中" : "保存"}
+                                        </button>
+                                      </div>
+                                    </div>
                                   )}
-                                  {item.cancelled && <span className="text-[10px] text-rose-400 shrink-0">已撤销</span>}
                                 </div>
                               )}
 

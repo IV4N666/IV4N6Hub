@@ -16,6 +16,7 @@ import {
 import { Account, AccountType, Transaction } from "@/lib/types";
 import { formatCurrency, ACCOUNT_TYPE_META } from "@/lib/category-meta";
 import { renderAccountIcon } from "@/components/finance/SharedBadges";
+import { GoalsAndIouPanel } from "@/components/accounts/GoalsAndIouPanel";
 import { useApp } from "@/components/providers/AppProvider";
 import { APP_REFRESH_EVENT, emitAppRefresh, SUPPORTED_CURRENCIES } from "@/lib/constants";
 import { format } from "date-fns";
@@ -24,6 +25,7 @@ const ACCOUNT_COLORS = ["#3b82f6", "#10b981", "#06b6d4", "#8b5cf6", "#ec4899", "
 
 export default function AccountsPage() {
   const { currency, openAddTransaction } = useApp();
+  const [activeTab, setActiveTab] = useState<"accounts" | "goals" | "iou">("accounts");
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [summary, setSummary] = useState({ totalAssets: 0, totalLiabilities: 0, netWorth: 0 });
   const [loading, setLoading] = useState(true);
@@ -268,7 +270,46 @@ export default function AccountsPage() {
         </div>
       )}
 
-      {/* Net Worth Summary */}
+      {/* Sub-Tabs: Accounts / Savings Goals / IOU & Split Bills */}
+      <div className="flex items-center gap-1.5 rounded-xl bg-[#111827] border border-slate-800 p-1 w-fit text-xs">
+        <button
+          type="button"
+          onClick={() => setActiveTab("accounts")}
+          className={`rounded-lg px-3.5 py-1.5 font-semibold transition-colors ${
+            activeTab === "accounts" ? "bg-blue-600 text-white" : "text-slate-400 hover:text-white"
+          }`}
+        >
+          Accounts
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("goals")}
+          className={`rounded-lg px-3.5 py-1.5 font-semibold transition-colors ${
+            activeTab === "goals" ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-white"
+          }`}
+        >
+          Savings Goals
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("iou")}
+          className={`rounded-lg px-3.5 py-1.5 font-semibold transition-colors ${
+            activeTab === "iou" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-white"
+          }`}
+        >
+          IOU & Split Bills
+        </button>
+      </div>
+
+      {activeTab !== "accounts" ? (
+        <GoalsAndIouPanel
+          mode={activeTab}
+          currency={currency}
+          accounts={accounts.filter((a) => !a.isArchived)}
+        />
+      ) : (
+        <>
+          {/* Net Worth Summary */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="rounded-2xl border border-blue-500/30 bg-[#111827] p-5">
           <span className="text-xs font-semibold uppercase tracking-wider text-blue-300">Net Worth</span>
@@ -462,6 +503,8 @@ export default function AccountsPage() {
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* Create / Edit Account Modal */}
       {isEditModalOpen && (

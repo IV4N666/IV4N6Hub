@@ -199,6 +199,69 @@ export async function verifySessionToken(token: string): Promise<boolean> {
   }
 }
 
+// Create short-lived (5 min) HMAC-signed WebAuthn challenge token for stateless Serverless verification
+export async function createChallengeToken(challenge: string): Promise<string> {
+  const payload = {
+    typ: "webauthn_challenge",
+    ch: challenge,
+    exp: Date.now() + 5 * 60 * 1000,
+  };
+  const enc = new TextEncoder();
+  const payloadB64 = toBase64Url(enc.encode(JSON.stringify(payload)));
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(getAuthSecret()),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sigBuffer = await crypto.subtle.sign("HMAC", key, enc.encode(payloadB64));
+  const sigB64 = toBase64Url(new Uint8Array(sigBuffer));
+  return `${payloadB64}.${sigB64}`;
+}
+
+export async function verifyChallengeToken(token?: string | null): Promise<string | null> {
+  try {
+    if (!token) return null;
+    const parts = token.split(".");
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+    const [payloadB64, sigB64] = parts;
+    const sigBytes = fromBase64Url(sigB64);
+    if (!sigBytes) return null;
+
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      "raw",
+      enc.encode(getAuthSecret()),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["verify"]
+    );
+    const isValid = await crypto.subtle.verify(
+      "HMAC",
+      key,
+      sigBytes.buffer as ArrayBuffer,
+      enc.encode(payloadB64)
+    );
+    if (!isValid) return null;
+
+    const payloadBytes = fromBase64Url(payloadB64);
+    if (!payloadBytes) return null;
+    const payload = JSON.parse(new TextDecoder().decode(payloadBytes));
+    if (
+      payload?.typ === "webauthn_challenge" &&
+      typeof payload.ch === "string" &&
+      typeof payload.exp === "number" &&
+      Date.now() < payload.exp
+    ) {
+      return payload.ch;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export const AUTH_CONFIG = {
   COOKIE_NAME: SESSION_COOKIE_NAME,
   MAX_AGE: SESSION_MAX_AGE,

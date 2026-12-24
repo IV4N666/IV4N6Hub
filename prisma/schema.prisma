@@ -18,6 +18,7 @@ model Transaction {
   source      String   @default("WEB_MANUAL") // "WEB_MANUAL" | "AI_CHAT" | "AI_VOICE" | "RECEIPT_OCR" | "AI_STATEMENT" | "RECURRING"
   rawInput    String?
   currency    String   @default("MYR")
+  taxCategory String?  // Optional Malaysia LHDN tax relief category (e.g. "LIFESTYLE", "MEDICAL", "SPORTS")
   accountId   String?  // Source account
   toAccountId String?  // Destination account for TRANSFER
   date        DateTime @default(now())
@@ -34,6 +35,7 @@ model Transaction {
   @@index([type])
   @@index([accountId])
   @@index([toAccountId])
+  @@index([taxCategory])
 }
 
 model Account {
@@ -136,4 +138,55 @@ model TodoTask {
   @@index([priority])
   @@index([dueDate])
   @@index([createdAt])
+}
+
+model PasskeyCredential {
+  id         String    @id // Base64URL credential ID
+  publicKey  String    // Base64URL COSE public key
+  counter    Int       @default(0)
+  deviceName String?
+  transports String?   // JSON array of AuthenticatorTransportFuture
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+}
+
+model MerchantRule {
+  id          String   @id @default(cuid())
+  keyword     String   @unique // Lowercased keyword match (e.g. "99 speedmart", "grab")
+  category    String
+  subCategory String?
+  accountId   String?
+  taxCategory String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model SavingsGoal {
+  id            String    @id @default(cuid())
+  name          String
+  targetAmount  Decimal   @db.Decimal(12, 2)
+  currentAmount Decimal   @default(0) @db.Decimal(12, 2)
+  currency      String    @default("MYR")
+  deadline      DateTime?
+  color         String    @default("#10b981")
+  isCompleted   Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+}
+
+model IouRecord {
+  id          String    @id @default(cuid())
+  personName  String
+  direction   String    @default("OWED_TO_ME") // "OWED_TO_ME" | "I_OWE"
+  amount      Decimal   @db.Decimal(12, 2)
+  paidAmount  Decimal   @default(0) @db.Decimal(12, 2)
+  currency    String    @default("MYR")
+  description String?
+  status      String    @default("OPEN") // "OPEN" | "SETTLED"
+  dueDate     DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([status])
+  @@index([direction])
 }

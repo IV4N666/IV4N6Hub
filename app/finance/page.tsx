@@ -26,6 +26,8 @@ import { RecentTransactions } from "@/components/finance/RecentTransactions";
 import { DashboardTasksAndNotes } from "@/components/finance/DashboardTasksAndNotes";
 import { AccountBalanceGrid } from "@/components/finance/AccountBalanceGrid";
 import { RecurringBillsModal } from "@/components/finance/RecurringBillsModal";
+import { SafeToSpendAndNetWorth } from "@/components/finance/SafeToSpendAndNetWorth";
+import type { SafeToSpendStats, NetWorthPoint } from "@/lib/finance-utils";
 import { useApp } from "@/components/providers/AppProvider";
 import { APP_REFRESH_EVENT } from "@/lib/constants";
 import { format, subMonths, addMonths, isValid, parse } from "date-fns";
@@ -70,6 +72,13 @@ function FinanceDashboardContent() {
   const [monthlyStats, setMonthlyStats] = useState<MonthlyStats | null>(null);
   const [yearlyStats, setYearlyStats] = useState<YearlyStats | null>(null);
   const [budgets, setBudgets] = useState<CategoryBudget[]>([]);
+  const [safeToSpend, setSafeToSpend] = useState<SafeToSpendStats | null>(null);
+  const [netWorthHistory, setNetWorthHistory] = useState<NetWorthPoint[]>([]);
+  const [fxInfo, setFxInfo] = useState<{
+    baseCurrency: string;
+    isMultiCurrency: boolean;
+    source: "live" | "fallback";
+  } | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [accountSummary, setAccountSummary] = useState({
@@ -155,6 +164,9 @@ function FinanceDashboardContent() {
         setMonthlyStats(statsData.monthly);
         setYearlyStats(statsData.yearly);
         setBudgets(statsData.budgets || []);
+        setSafeToSpend(statsData.safeToSpend || null);
+        setNetWorthHistory(statsData.netWorthHistory || []);
+        setFxInfo(statsData.fxInfo || null);
       } else {
         errors.push(statsData.error || "Failed to load financial statistics.");
       }
@@ -408,6 +420,14 @@ function FinanceDashboardContent() {
               viewMode={viewMode}
             />
           )}
+
+          {/* Safe-to-Spend Daily Allowance & 12-Month Net Worth Curve */}
+          <SafeToSpendAndNetWorth
+            safeToSpend={safeToSpend}
+            netWorthHistory={netWorthHistory}
+            fxInfo={fxInfo}
+            currency={currency}
+          />
 
           {/* Interactive Charts */}
           {monthlyStats && yearlyStats && (

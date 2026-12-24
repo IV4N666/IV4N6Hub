@@ -80,6 +80,10 @@ async function run() {
   assert.equal(await auth.verifySessionToken(token), true);
   assert.equal(await auth.verifySessionToken(`${token}x`), false);
   assert.equal(await auth.verifySessionToken("invalid.token"), false);
+
+  const chToken = await auth.createChallengeToken("test-webauthn-challenge-123");
+  assert.equal(await auth.verifyChallengeToken(chToken), "test-webauthn-challenge-123");
+  assert.equal(await auth.verifyChallengeToken(`${chToken}z`), null);
   console.log("✔ lib/auth.ts passed");
 
   // 2. Date & MYT Timezone invariants
@@ -132,7 +136,35 @@ async function run() {
   assert.equal(yearly.totalExpense, 15);
   assert.equal(yearly.totalIncome, 5000);
   assert.equal(yearly.monthlyBreakdown[4].expense, 15);
+
+  // Safe-to-Spend & 12-Month Net Worth History invariants
+  const sts = finance.computeSafeToSpend({
+    monthlyExpense: 500,
+    monthlyIncome: 5000,
+    budgets: [{ monthlyLimit: 1200 }, { monthlyLimit: 800 }],
+    upcomingBillsTotal: 300,
+    yearMonth: "2026-05",
+  });
+  assert.equal(sts.basis, "BUDGET");
+  assert.equal(sts.referenceCap, 2000);
+  assert.equal(sts.remainingTotal, 1200);
+  assert.equal(sts.isOverspent, false);
+
+  const nwHistory = finance.computeNetWorthHistory(10000, sampleTxs, 3, "2026-05");
+  assert.equal(nwHistory.length, 3);
+  assert.equal(nwHistory[2].month, "2026-05");
+  assert.equal(nwHistory[2].netWorth, 10000);
+  // May net cashflow = +5000 - 15 = +4985 (transfer ignored), so Apr ending net worth = 10000 - 4985 = 5015
+  assert.equal(nwHistory[1].netWorth, 5015);
   console.log("✔ lib/finance-utils.ts passed");
+
+  // 3b. Multi-currency FX invariants
+  const fx = loadTs("lib/fx.ts");
+  assert.equal(fx.convertCurrency(123.45, "MYR", "MYR"), 123.45);
+  assert.equal(fx.convertCurrency(100, "USD", "MYR", { MYR: 1, USD: 0.25 }), 400);
+  assert.equal(fx.detectMultiCurrency(["MYR", "MYR"], "MYR"), false);
+  assert.equal(fx.detectMultiCurrency(["MYR", "SGD"], "MYR"), true);
+  console.log("✔ lib/fx.ts passed");
 
   // 4. Currency formatting invariants
   const catMeta = loadTs("lib/category-meta.ts");
@@ -186,6 +218,20 @@ async function run() {
   const jan31 = new Date("2026-01-31T04:00:00.000Z");
   const febDue = ledger.advanceDueDate(jan31, "MONTHLY");
   assert.equal(dateUtils.toMytDateString(febDue), "2026-02-28", "Jan 31 + 1 month must clamp to Feb 28");
+
+  const matchedRule = ledger.matchMerchantRule("99 Speedmart Subang Jaya", [
+    { keyword: "speed", category: "Other" },
+    { keyword: "99 speedmart", category: "Shopping & Groceries", taxCategory: null },
+  ]);
+  assert.equal(matchedRule?.category, "Shopping & Groceries", "Longest keyword rule must win");
+  assert.deepEqual(
+    ledger.serializeGoal({ id: "g1", targetAmount: fakeDecimal("5000.00"), currentAmount: fakeDecimal("1250.50") }),
+    { id: "g1", targetAmount: 5000, currentAmount: 1250.5 }
+  );
+  assert.deepEqual(
+    ledger.serializeIou({ id: "i1", amount: fakeDecimal("120.00"), paidAmount: fakeDecimal("40.00") }),
+    { id: "i1", amount: 120, paidAmount: 40 }
+  );
   console.log("✔ lib/ledger.ts passed");
 
   // 7. Gemini model list & stack-based JSON repair invariants

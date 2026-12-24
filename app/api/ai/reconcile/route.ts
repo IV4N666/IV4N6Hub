@@ -10,6 +10,7 @@ import {
   createLedgerTransaction,
   updateLedgerTransaction,
   toMoneyNumber,
+  matchMerchantRule,
   LedgerValidationError,
 } from "@/lib/ledger";
 import { parseUserDate, toMytDateString, roundMoney } from "@/lib/date-utils";
@@ -89,29 +90,34 @@ export async function POST(request: NextRequest) {
           accounts
         );
 
-        // Case A: Single Receipt -> Atomic ledger write
+        // Case A: Single Receipt -> Atomic ledger write (apply Merchant Rules if matched)
         if (smartDoc.docType === "RECEIPT_SINGLE" && smartDoc.receipt && smartDoc.receipt.totalAmount > 0) {
           const r = smartDoc.receipt;
+          const rules = await db.merchantRule.findMany().catch(() => []);
+          const matchedRule = matchMerchantRule(r.merchant, rules);
+          const resolvedCategory = matchedRule?.category || r.category || "Shopping & Groceries";
           const itemsDesc =
             r.items?.length > 0 ? ` (${r.items.slice(0, 3).map((i) => i.name).join(", ")})` : "";
           const savedTx = await createLedgerTransaction({
             amount: r.totalAmount,
             type: "EXPENSE",
-            category: r.category || "Shopping & Groceries",
+            category: resolvedCategory,
+            subCategory: matchedRule?.subCategory || null,
             description: `${r.merchant}${itemsDesc}`,
             source: "RECEIPT_OCR",
             rawInput: `[Receipt Scan] ${r.merchant}`,
             currency: r.currency || currency,
-            accountId: accountId || null,
+            taxCategory: matchedRule?.taxCategory || null,
+            accountId: accountId || matchedRule?.accountId || null,
             date: parseUserDate(r.date, new Date()) || new Date(),
           });
 
           return NextResponse.json({
             success: true,
             docType: "RECEIPT_SINGLE",
-            receipt: r,
+            receipt: { ...r, category: resolvedCategory },
             transaction: savedTx,
-            message: `🧾 已自动识别小票并记入账本：${r.merchant} (${formatCurrency(r.totalAmount, r.currency || currency)}) [${r.category}]`,
+            message: `🧾 已自动识别小票并记入账本：${r.merchant} (${formatCurrency(r.totalAmount, r.currency || currency)}) [${resolvedCategory}]`,
           });
         }
 
@@ -304,6 +310,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ success: false, error: "No items provided" }, { status: 400 });
       }
 
+      const rules = await db.merchantRule.findMany().catch(() => []);
       let importedCount = 0;
       let skippedCount = 0;
 
@@ -315,6 +322,7 @@ export async function POST(request: NextRequest) {
           item.type === "INCOME" ? "INCOME" : item.type === "TRANSFER" && item.toAccountId ? "TRANSFER" : "EXPENSE";
         const txDate = parseUserDate(item.date, new Date()) || new Date();
         const desc = String(item.description || "").trim() || "Statement Transaction";
+        const matchedRule = txType !== "TRANSFER" ? matchMerchantRule(`${desc} ${item.rawNarration || ""}`, rules) : null;
 
         // Idempotency guard: skip if an identical AI_STATEMENT record was created in the last 10 minutes
         const dup = await db.transaction.findFirst({
@@ -334,13 +342,14 @@ export async function POST(request: NextRequest) {
         await createLedgerTransaction({
           amount: amt,
           type: txType,
-          category: item.category || "Other",
-          subCategory: item.subCategory || null,
+          category: matchedRule?.category || item.category || "Other",
+          subCategory: matchedRule?.subCategory || item.subCategory || null,
           description: desc,
           rawInput: item.rawNarration || desc,
           source: "AI_STATEMENT",
           currency: item.currency || defaultCurrency,
-          accountId: item.accountId || accountId || null,
+          taxCategory: matchedRule?.taxCategory || null,
+          accountId: item.accountId || accountId || matchedRule?.accountId || null,
           toAccountId: txType === "TRANSFER" ? item.toAccountId || null : null,
           date: txDate,
         });

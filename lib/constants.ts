@@ -57,3 +57,69 @@ export function emitAppRefresh(): void {
     window.dispatchEvent(new CustomEvent(APP_REFRESH_EVENT));
   }
 }
+
+export interface LhdnTaxCategoryOption {
+  code: string;
+  label: string;
+  annualLimitMyr: number | null; // null = percentage-based or varies
+  description: string;
+}
+
+// Malaysia LHDN Individual Income Tax Relief Categories (YA 2025/2026 reference)
+export const LHDN_TAX_CATEGORIES: LhdnTaxCategoryOption[] = [
+  {
+    code: "LIFESTYLE",
+    label: "Lifestyle (Books, Devices, Internet)",
+    annualLimitMyr: 2500,
+    description: "Books, PC/smartphone/tablet, broadband internet, self-skill courses",
+  },
+  {
+    code: "SPORTS",
+    label: "Sports Equipment & Gym",
+    annualLimitMyr: 1000,
+    description: "Sports equipment, facility rental, competition fees, gym/training",
+  },
+  {
+    code: "MEDICAL",
+    label: "Medical, Dental & Health Checkup",
+    annualLimitMyr: 10000,
+    description: "Serious diseases, vaccination, dental, full medical checkup",
+  },
+  {
+    code: "EDUCATION",
+    label: "Self Education & Upskilling",
+    annualLimitMyr: 7000,
+    description: "Degree, Masters/PhD, recognized professional/upskilling courses",
+  },
+  {
+    code: "INSURANCE_EPF",
+    label: "Life Insurance & EPF",
+    annualLimitMyr: 7000,
+    description: "Voluntary/mandatory EPF & life insurance premiums",
+  },
+  {
+    code: "MEDICAL_INSURANCE",
+    label: "Education & Medical Insurance",
+    annualLimitMyr: 4000,
+    description: "Education and medical insurance premiums",
+  },
+  {
+    code: "EV_CHARGING",
+    label: "EV Charging / Green Home",
+    annualLimitMyr: 2500,
+    description: "EV charging facility purchase, installation, rental or subscription",
+  },
+  {
+    code: "ZAKAT_DONATION",
+    label: "Zakat / Approved Donations",
+    annualLimitMyr: null,
+    description: "Zakat rebate or approved Section 44(6) charitable donations",
+  },
+];
+
+export const VALID_TAX_CATEGORY_CODES = new Set(LHDN_TAX_CATEGORIES.map((c) => c.code));
+
+export function getTaxCategoryMeta(code?: string | null): LhdnTaxCategoryOption | undefined {
+  if (!code) return undefined;
+  return LHDN_TAX_CATEGORIES.find((c) => c.code === code);
+}

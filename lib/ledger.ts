@@ -78,6 +78,51 @@ export function serializeBudget<T extends { monthlyLimit: MoneyLike }>(
   return { ...budget, monthlyLimit: toMoneyNumber(budget.monthlyLimit) };
 }
 
+export function serializeGoal<T extends { targetAmount: MoneyLike; currentAmount: MoneyLike }>(
+  goal: T
+): Omit<T, "targetAmount" | "currentAmount"> & { targetAmount: number; currentAmount: number } {
+  return {
+    ...goal,
+    targetAmount: toMoneyNumber(goal.targetAmount),
+    currentAmount: toMoneyNumber(goal.currentAmount),
+  };
+}
+
+export function serializeIou<T extends { amount: MoneyLike; paidAmount: MoneyLike }>(
+  iou: T
+): Omit<T, "amount" | "paidAmount"> & { amount: number; paidAmount: number } {
+  return {
+    ...iou,
+    amount: toMoneyNumber(iou.amount),
+    paidAmount: toMoneyNumber(iou.paidAmount),
+  };
+}
+
+export interface MerchantRuleLike {
+  keyword: string;
+  category: string;
+  subCategory?: string | null;
+  accountId?: string | null;
+  taxCategory?: string | null;
+}
+
+/**
+ * Longest-keyword-first case-insensitive match against user's personal Merchant Rules.
+ */
+export function matchMerchantRule<T extends MerchantRuleLike>(
+  text: string | null | undefined,
+  rules: T[]
+): T | null {
+  const haystack = (text || "").toLowerCase().trim();
+  if (!haystack || rules.length === 0) return null;
+  const sorted = [...rules].sort((a, b) => b.keyword.length - a.keyword.length);
+  for (const r of sorted) {
+    const kw = (r.keyword || "").toLowerCase().trim();
+    if (kw && haystack.includes(kw)) return r;
+  }
+  return null;
+}
+
 export class LedgerValidationError extends Error {
   status: number;
   constructor(message: string, status = 400) {
@@ -136,6 +181,7 @@ export interface CreateTxInput {
   source?: string;
   rawInput?: string | null;
   currency?: string;
+  taxCategory?: string | null;
   accountId?: string | null;
   toAccountId?: string | null;
   date?: Date;
@@ -172,6 +218,7 @@ export async function createLedgerTransaction(input: CreateTxInput) {
         source: input.source || "WEB_MANUAL",
         rawInput: input.rawInput || null,
         currency: input.currency || "MYR",
+        taxCategory: input.taxCategory || null,
         accountId,
         toAccountId,
         date: input.date || new Date(),
@@ -194,6 +241,7 @@ export interface UpdateTxInput {
   subCategory?: string | null;
   tags?: string | null;
   description?: string | null;
+  taxCategory?: string | null;
   accountId?: string | null;
   toAccountId?: string | null;
   date?: Date;
@@ -257,6 +305,7 @@ export async function updateLedgerTransaction(input: UpdateTxInput) {
         subCategory: input.subCategory !== undefined ? input.subCategory : oldTx.subCategory,
         tags: input.tags !== undefined ? input.tags : oldTx.tags,
         description: input.description !== undefined ? input.description : oldTx.description,
+        taxCategory: input.taxCategory !== undefined ? input.taxCategory || null : oldTx.taxCategory,
         accountId: newAccountId,
         toAccountId: newToAccountId,
         date: input.date !== undefined ? input.date : oldTx.date,

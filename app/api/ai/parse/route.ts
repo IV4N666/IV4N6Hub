@@ -6,6 +6,8 @@ import {
   updateLedgerTransaction,
   deleteLedgerTransaction,
   toMoneyNumber,
+  matchMerchantRule,
+  MerchantRuleLike,
   LedgerValidationError,
 } from "@/lib/ledger";
 import {
@@ -29,11 +31,12 @@ interface ExecuteContext {
   source: string;
   userApiKey?: string;
   accounts: Array<{ id: string; name: string; type: string }>;
+  rules: MerchantRuleLike[];
   allowRecentUpdate: boolean;
 }
 
 async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteContext) {
-  const { text, defaultCurrency, autoSave, source, userApiKey, accounts, allowRecentUpdate } = ctx;
+  const { text, defaultCurrency, autoSave, source, userApiKey, accounts, rules, allowRecentUpdate } = ctx;
 
   // 1. DATA_QUERY
   if (parsedResult.intent === "DATA_QUERY") {
@@ -278,13 +281,35 @@ async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteCo
     }
   }
 
-  // 7. CREATE NEW TRANSACTION (Atomic via lib/ledger.ts)
+  // 7. CREATE NEW TRANSACTION (Atomic via lib/ledger.ts + personal Merchant Rules)
   let savedTransaction = null;
+  let effectiveCategory = parsedResult.category;
+  let effectiveSubCategory = parsedResult.subCategory || null;
+  let effectiveAccountId = parsedResult.accountId || null;
+  let effectiveAccountName = parsedResult.accountName || null;
+  let effectiveTaxCategory: string | null = null;
+
+  if (parsedResult.type !== "TRANSFER" && rules.length > 0) {
+    const matched = matchMerchantRule(
+      `${parsedResult.description || ""} ${parsedResult.transcript || ""} ${text || ""}`,
+      rules
+    );
+    if (matched) {
+      effectiveCategory = matched.category;
+      if (matched.subCategory) effectiveSubCategory = matched.subCategory;
+      if (!effectiveAccountId && matched.accountId) {
+        effectiveAccountId = matched.accountId;
+        effectiveAccountName = accounts.find((a) => a.id === matched.accountId)?.name || effectiveAccountName;
+      }
+      if (matched.taxCategory) effectiveTaxCategory = matched.taxCategory;
+    }
+  }
+
   if (autoSave && parsedResult.amount > 0) {
     // If TRANSFER is missing either account, ask for clarification instead of failing or corrupting balance
     if (
       parsedResult.type === "TRANSFER" &&
-      (!parsedResult.accountId || !parsedResult.toAccountId || parsedResult.accountId === parsedResult.toAccountId)
+      (!effectiveAccountId || !parsedResult.toAccountId || effectiveAccountId === parsedResult.toAccountId)
     ) {
       return {
         intent: "CLARIFICATION",
@@ -296,36 +321,45 @@ async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteCo
     savedTransaction = await createLedgerTransaction({
       amount: parsedResult.amount,
       type: parsedResult.type,
-      category: parsedResult.category,
-      subCategory: parsedResult.subCategory || null,
+      category: effectiveCategory,
+      subCategory: effectiveSubCategory,
       description: parsedResult.description,
       tags: parsedResult.tags || text?.match(/#([\w\u4e00-\u9fa5]+)/g)?.join(" ") || null,
       source,
       rawInput: parsedResult.transcript ? `[Voice Transcript] ${parsedResult.transcript}` : text,
       currency: parsedResult.currency || defaultCurrency,
-      accountId: parsedResult.accountId || null,
+      taxCategory: effectiveTaxCategory,
+      accountId: effectiveAccountId,
       toAccountId: parsedResult.type === "TRANSFER" ? parsedResult.toAccountId || null : null,
       date: parseUserDate(parsedResult.date, new Date()) || new Date(),
     });
   }
 
+  const resolvedParsed = {
+    ...parsedResult,
+    category: effectiveCategory,
+    subCategory: effectiveSubCategory,
+    accountId: effectiveAccountId,
+    accountName: effectiveAccountName,
+  };
+
   const accSuffix =
-    parsedResult.type === "TRANSFER" && (parsedResult.accountName || parsedResult.toAccountName)
-      ? ` [${parsedResult.accountName || "?"} → ${parsedResult.toAccountName || "?"}]`
-      : parsedResult.accountName
-      ? ` [${parsedResult.accountName}]`
+    resolvedParsed.type === "TRANSFER" && (resolvedParsed.accountName || resolvedParsed.toAccountName)
+      ? ` [${resolvedParsed.accountName || "?"} → ${resolvedParsed.toAccountName || "?"}]`
+      : resolvedParsed.accountName
+      ? ` [${resolvedParsed.accountName}]`
       : "";
 
   const defaultMsg =
-    parsedResult.amount > 0
-      ? `✅ ${parsedResult.description} · ${parsedResult.currency || defaultCurrency} ${parsedResult.amount.toFixed(2)}${accSuffix}`
+    resolvedParsed.amount > 0
+      ? `✅ ${resolvedParsed.description} · ${resolvedParsed.currency || defaultCurrency} ${resolvedParsed.amount.toFixed(2)}${accSuffix}`
       : "未检测到明确的支出金额。";
 
   return {
-    intent: parsedResult.type,
-    parsed: parsedResult,
+    intent: resolvedParsed.type,
+    parsed: resolvedParsed,
     transaction: savedTransaction,
-    message: parsedResult.replyMessage || defaultMsg,
+    message: resolvedParsed.replyMessage || defaultMsg,
   };
 }
 
@@ -381,11 +415,14 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const accounts = await db.account.findMany({
-      where: { isArchived: false },
-      select: { id: true, name: true, type: true },
-      orderBy: { createdAt: "asc" },
-    });
+    const [accounts, rules] = await Promise.all([
+      db.account.findMany({
+        where: { isArchived: false },
+        select: { id: true, name: true, type: true },
+        orderBy: { createdAt: "asc" },
+      }),
+      db.merchantRule.findMany().catch(() => []),
+    ]);
 
     let parsedResult: AIParsedExpense & { transcript?: string };
     if (audioBase64) {
@@ -425,6 +462,7 @@ export async function POST(request: NextRequest) {
       source,
       userApiKey,
       accounts,
+      rules,
       allowRecentUpdate: items.length === 1,
     };
 

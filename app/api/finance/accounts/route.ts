@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { computeAccountSummary, serializeAccount } from "@/lib/ledger";
+import { convertCurrency, detectMultiCurrency, getFxRates } from "@/lib/fx";
 import { requireAuth, parseFiniteNumber, handleApiError } from "@/lib/api-utils";
 import { DEFAULT_CURRENCY, VALID_CURRENCY_CODES } from "@/lib/constants";
 
@@ -23,24 +24,46 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const includeArchived = searchParams.get("includeArchived") === "true";
 
-    const rawAccounts = await db.account.findMany({
-      where: includeArchived ? undefined : { isArchived: false },
-      orderBy: { createdAt: "asc" },
-      include: {
-        _count: { select: { transactions: true, transfersIn: true } },
-      },
-    });
+    const [rawAccounts, config, fxTable] = await Promise.all([
+      db.account.findMany({
+        where: includeArchived ? undefined : { isArchived: false },
+        orderBy: { createdAt: "asc" },
+        include: {
+          _count: { select: { transactions: true, transfersIn: true } },
+        },
+      }),
+      db.appConfig.findUnique({
+        where: { id: "default" },
+        select: { defaultCurrency: true },
+      }),
+      getFxRates(),
+    ]);
 
+    const baseCurrency = config?.defaultCurrency || DEFAULT_CURRENCY;
     const accounts = rawAccounts.map(serializeAccount);
-    // Net worth counts only active (non-archived) accounts
+    // Net worth counts only active (non-archived) accounts, converted into baseCurrency
     const activeAccounts = accounts.filter((a) => !a.isArchived);
-    const summary = computeAccountSummary(activeAccounts);
+    const isMultiCurrency = detectMultiCurrency(
+      activeAccounts.map((a) => a.currency),
+      baseCurrency
+    );
+    const convertedActive = activeAccounts.map((a) => ({
+      ...a,
+      balance: convertCurrency(a.balance, a.currency, baseCurrency, fxTable.rates),
+    }));
+    const summary = computeAccountSummary(convertedActive);
 
     return NextResponse.json({
       success: true,
       count: accounts.length,
       accounts,
       summary,
+      fxInfo: {
+        baseCurrency,
+        isMultiCurrency,
+        source: fxTable.source,
+        updatedAt: fxTable.updatedAt,
+      },
     });
   } catch (error) {
     return handleApiError(error, "Failed to fetch accounts");

@@ -15,6 +15,7 @@ const PUBLIC_PATHS = [
   "/login",
   "/api/auth/login",
   "/api/auth/logout",
+  "/api/auth/passkey/authenticate",
 ];
 
 function isPublicPath(pathname: string): boolean {

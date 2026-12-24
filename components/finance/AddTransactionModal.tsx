@@ -11,6 +11,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { CATEGORY_DEFINITIONS, getCategoryMeta, formatCurrency } from "@/lib/category-meta";
+import { LHDN_TAX_CATEGORIES } from "@/lib/constants";
 import { Account, TransactionType } from "@/lib/types";
 import { format } from "date-fns";
 
@@ -35,6 +36,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const [category, setCategory] = useState("Food & Dining");
   const [subCategory, setSubCategory] = useState("Lunch");
   const [tags, setTags] = useState("");
+  const [taxCategory, setTaxCategory] = useState("");
   const [description, setDescription] = useState("");
   const [date, setDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const [accountId, setAccountId] = useState<string>("");
@@ -57,6 +59,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       setPreviewImage(null);
       setScannedItems([]);
       setOcrLoading(false);
+      setTaxCategory("");
       return;
     }
 
@@ -243,6 +246,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
               : category),
           source: previewImage ? "RECEIPT_OCR" : "WEB_MANUAL",
           currency,
+          taxCategory: type === "EXPENSE" && taxCategory ? taxCategory : null,
           accountId: accountId || null,
           toAccountId: type === "TRANSFER" ? toAccountId || null : null,
           date,
@@ -258,6 +262,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       setAmount("");
       setDescription("");
       setTags("");
+      setTaxCategory("");
       setPreviewImage(null);
       setScannedItems([]);
       onSuccess();
@@ -576,18 +581,41 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
               </div>
             </div>
 
-            {/* Date Picker */}
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1">
-                Transaction Date
-              </label>
-              <input
-                type="date"
-                required
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-                className="w-full rounded-xl border border-slate-700 bg-slate-800/80 px-3.5 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
-              />
+            {/* Date & Optional LHDN Tax Relief */}
+            <div className={`grid gap-3 ${type === "EXPENSE" ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1"}`}>
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1">
+                  Transaction Date
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={date}
+                  onChange={(e) => setDate(e.target.value)}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-800/80 px-3.5 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+
+              {type === "EXPENSE" && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1">
+                    LHDN Tax Relief (Optional)
+                  </label>
+                  <select
+                    value={taxCategory}
+                    onChange={(e) => setTaxCategory(e.target.value)}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  >
+                    <option value="">None</option>
+                    {LHDN_TAX_CATEGORIES.map((t) => (
+                      <option key={t.code} value={t.code}>
+                        {t.label}
+                        {t.annualLimitMyr ? ` (RM ${t.annualLimitMyr.toLocaleString()})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
 
             {/* Scanned Items list if available */}

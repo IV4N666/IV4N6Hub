@@ -399,12 +399,12 @@ flowchart TD
   - `Header` / `MobileNav` / `PwaSetup` / `GlobalAIQuickBar` / `ExpenseCharts` / `CategoryBudgetList`：修 Ctrl+K 文本刷新与手机端入口、登出加二次点击确认、修 iPhone 底部安全区与安装条遮挡、统一货币符号与图表坐标轴。
 
 ### Phase 3：高 ROI 产品进化（把 IV4N6Hub 做到比付费 App 更顺手）
-- [ ] **FaceID / 指纹 Passkey 一键解锁**（PWA 原生安全体验）。
-- [ ] **AI 卡片行内点击微调**（点一下改分类/账户/金额）+ **快捷方式直达语音录音 (`/ai-chat?mic=1`)**。
-- [ ] **本月安全可支配额度（Safe-to-Spend）+ 净资产历史趋势曲线**。
-- [ ] **商户自动分类规则（Merchant Rules）+ AA 垫付/借还追踪（IOU）**。
-- [ ] **存钱罐目标（Savings Goals）+ 马来西亚 LHDN 报税减免追踪与小票图片归档**。
-- [ ] **多币种汇率自动折算**（MYR/SGD/USD 真实净资产汇总）。
+- [x] **FaceID / 指纹 Passkey 一键解锁**：接入 `@simplewebauthn/server` + `@simplewebauthn/browser`、`PasskeyCredential` 表、无状态 HMAC 挑战 Cookie（5 分钟单次有效），支持 `/settings` 绑定/管理设备与 `/login` 一键生物识别解锁。
+- [x] **AI 卡片行内点击微调 + 快捷方式直达语音录音 (`/ai-chat?mic=1`)**：单笔与批量 `MULTI` 交易卡片均支持点击「微调」直接修改金额、分类、说明与账户；`manifest.json` 新增 `Quick Voice Log` 桌面长按快捷方式。
+- [x] **本月安全可支配额度（Safe-to-Spend）+ 12 个月净资产历史趋势曲线**：基于实时余额、预算/收入上限与当月待扣周期账单计算每日安全可支配额度；基于当前净资产与历史流水倒推 12 个月净资产曲线并挂载于 `/finance`。
+- [x] **商户自动分类规则（Merchant Rules）+ AA 垫付/借还追踪（IOU）**：新增 `MerchantRule` 与 `IouRecord` 表，AI 记账/小票/对账单自动命中商户规则；`/accounts` 新增「IOU & Split Bills」分页，支持应收/应付统计与平账一键入账。
+- [x] **存钱罐目标（Savings Goals）+ 马来西亚 LHDN 报税减免追踪**：新增 `SavingsGoal` 表（`/accounts`「Savings Goals」分页支持目标进度条与快捷加减）与 `Transaction.taxCategory`（支持 YA 年度法定额度进度条、筛选与一键导出 LHDN 报税 CSV）。
+- [x] **多币种汇率自动折算**：新增 `lib/fx.ts`（12 小时服务端缓存实时汇率 + 离线基准兜底），在 `/api/finance/accounts` 与 `/api/finance/stats` 自动按主币种折算多币种净资产与收支汇总。
 
 ---
 

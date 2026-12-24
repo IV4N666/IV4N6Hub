@@ -8,7 +8,8 @@ import {
   toMoneyNumber,
 } from "@/lib/ledger";
 import { requireAuth, neutralizeCsvCell, handleApiError } from "@/lib/api-utils";
-import { getMytTodayString, toMytDateString } from "@/lib/date-utils";
+import { getMytCurrentYear, getMytTodayString, getMytYearRange, toMytDateString } from "@/lib/date-utils";
+import { getTaxCategoryMeta } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -21,6 +22,65 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const format = searchParams.get("format") || "json";
     const today = getMytTodayString();
+
+    if (format === "lhdn-csv") {
+      const parsedYear = parseInt(searchParams.get("year") || "", 10);
+      const year =
+        Number.isInteger(parsedYear) && parsedYear >= 2000 && parsedYear <= 2100
+          ? parsedYear
+          : getMytCurrentYear();
+      const { start, end } = getMytYearRange(year);
+
+      const taxTxs = await db.transaction.findMany({
+        where: {
+          taxCategory: { not: null },
+          date: { gte: start, lte: end },
+        },
+        orderBy: { date: "asc" },
+        include: { account: true },
+      });
+
+      const headers = [
+        "Date",
+        "LHDN_Relief_Code",
+        "LHDN_Relief_Category",
+        "Annual_Limit_MYR",
+        "Description",
+        "Amount",
+        "Currency",
+        "Account",
+        "Tags",
+      ];
+
+      const rows = taxTxs.map((t) => {
+        const meta = getTaxCategoryMeta(t.taxCategory);
+        return [
+          toMytDateString(t.date),
+          t.taxCategory || "",
+          meta?.label || t.taxCategory || "",
+          meta?.annualLimitMyr != null ? String(meta.annualLimitMyr) : "Varies",
+          t.description || t.category,
+          toMoneyNumber(t.amount).toFixed(2),
+          t.currency,
+          t.account?.name || "",
+          t.tags || "",
+        ];
+      });
+
+      const csvContent =
+        "\uFEFF" +
+        headers.join(",") +
+        "\n" +
+        rows.map((r) => r.map((cell) => neutralizeCsvCell(cell)).join(",")).join("\n");
+
+      return new NextResponse(csvContent, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="iv4n6hub_lhdn_relief_YA${year}.csv"`,
+        },
+      });
+    }
 
     if (format === "csv") {
       const transactions = await db.transaction.findMany({
@@ -39,6 +99,7 @@ export async function GET(request: NextRequest) {
         "Account",
         "ToAccount",
         "Tags",
+        "TaxCategory",
         "Source",
       ];
 
@@ -53,6 +114,7 @@ export async function GET(request: NextRequest) {
         t.account?.name || "",
         t.toAccount?.name || "",
         t.tags || "",
+        t.taxCategory || "",
         t.source,
       ]);
 
@@ -228,6 +290,7 @@ export async function POST(request: NextRequest) {
               source: item.source || "WEB_MANUAL",
               rawInput: item.rawInput || null,
               currency: item.currency || "MYR",
+              taxCategory: item.taxCategory || null,
               accountId: item.accountId || null,
               toAccountId: item.type === "TRANSFER" ? item.toAccountId || null : null,
               date: item.date ? new Date(item.date) : new Date(),
@@ -242,6 +305,7 @@ export async function POST(request: NextRequest) {
               source: item.source || "WEB_MANUAL",
               rawInput: item.rawInput || null,
               currency: item.currency || "MYR",
+              taxCategory: item.taxCategory || null,
               accountId: item.accountId || null,
               toAccountId: item.type === "TRANSFER" ? item.toAccountId || null : null,
               date: item.date ? new Date(item.date) : new Date(),

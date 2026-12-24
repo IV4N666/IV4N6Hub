@@ -22,7 +22,12 @@ import { Transaction, Account } from "@/lib/types";
 import { formatCurrency, getCategoryMeta, CATEGORY_DEFINITIONS } from "@/lib/category-meta";
 import { SourceBadge } from "@/components/finance/SharedBadges";
 import { useApp } from "@/components/providers/AppProvider";
-import { APP_REFRESH_EVENT, emitAppRefresh } from "@/lib/constants";
+import {
+  APP_REFRESH_EVENT,
+  emitAppRefresh,
+  LHDN_TAX_CATEGORIES,
+  getTaxCategoryMeta,
+} from "@/lib/constants";
 import { format } from "date-fns";
 
 const PAGE_SIZE = 50;
@@ -42,6 +47,10 @@ function TransactionsLedgerInner() {
   const [typeFilter, setTypeFilter] = useState("ALL");
   const [accountFilter, setAccountFilter] = useState(searchParams.get("accountId") || "ALL");
   const [sourceFilter, setSourceFilter] = useState("ALL");
+  const [taxOnly, setTaxOnly] = useState(false);
+  const [showLhdnPanel, setShowLhdnPanel] = useState(false);
+  const [lhdnYear, setLhdnYear] = useState(new Date().getFullYear());
+  const [lhdnTxs, setLhdnTxs] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -53,6 +62,7 @@ function TransactionsLedgerInner() {
   const [editCategory, setEditCategory] = useState("");
   const [editSubCategory, setEditSubCategory] = useState("");
   const [editTags, setEditTags] = useState("");
+  const [editTaxCategory, setEditTaxCategory] = useState("");
   const [editDesc, setEditDesc] = useState("");
   const [editDate, setEditDate] = useState("");
   const [editAccountId, setEditAccountId] = useState("");
@@ -91,12 +101,13 @@ function TransactionsLedgerInner() {
       if (accountFilter !== "ALL") params.set("accountId", accountFilter);
       if (sourceFilter !== "ALL") params.set("source", sourceFilter);
       if (monthFilter) params.set("month", monthFilter);
+      if (taxOnly) params.set("taxOnly", "true");
       if (debouncedQuery) params.set("q", debouncedQuery);
       params.set("limit", String(PAGE_SIZE));
       params.set("offset", String(offset));
       return params.toString();
     },
-    [categoryFilter, typeFilter, accountFilter, sourceFilter, monthFilter, debouncedQuery]
+    [categoryFilter, typeFilter, accountFilter, sourceFilter, monthFilter, taxOnly, debouncedQuery]
   );
 
   const fetchTransactions = useCallback(
@@ -141,7 +152,19 @@ function TransactionsLedgerInner() {
     fetchTransactions(false, ctrl.signal);
     return () => ctrl.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [categoryFilter, typeFilter, accountFilter, sourceFilter, monthFilter, debouncedQuery]);
+  }, [categoryFilter, typeFilter, accountFilter, sourceFilter, monthFilter, taxOnly, debouncedQuery]);
+
+  useEffect(() => {
+    if (!showLhdnPanel) return;
+    const ctrl = new AbortController();
+    fetch("/api/finance/transactions?taxOnly=true&limit=500", { signal: ctrl.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.success && Array.isArray(d.transactions)) setLhdnTxs(d.transactions);
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [showLhdnPanel, transactions]);
 
   useEffect(() => {
     const onRefresh = () => fetchTransactions(false);
@@ -173,6 +196,7 @@ function TransactionsLedgerInner() {
     setEditCategory(tx.category);
     setEditSubCategory(tx.subCategory || "");
     setEditTags(tx.tags || "");
+    setEditTaxCategory(tx.taxCategory || "");
     setEditDesc(tx.description || "");
     setEditDate(format(new Date(tx.date), "yyyy-MM-dd"));
     setEditAccountId(tx.accountId || "");
@@ -204,6 +228,7 @@ function TransactionsLedgerInner() {
           category: editType === "TRANSFER" ? "Transfer" : editCategory,
           subCategory: editType === "TRANSFER" ? null : editSubCategory || null,
           tags: editTags.trim() || null,
+          taxCategory: editType === "EXPENSE" ? editTaxCategory || null : null,
           description: editDesc.trim(),
           accountId: editAccountId || null,
           toAccountId: editType === "TRANSFER" ? editToAccountId || null : null,
@@ -238,6 +263,25 @@ function TransactionsLedgerInner() {
       URL.revokeObjectURL(url);
     } catch (err: any) {
       setError(`Export JSON failed: ${err.message}`);
+    }
+  };
+
+  const handleExportLhdnCSV = async () => {
+    try {
+      const res = await fetch(`/api/finance/backup?format=lhdn-csv&year=${lhdnYear}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const csvText = await res.text();
+      const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `IV4N6Hub_LHDN_Relief_YA${lhdnYear}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setError(`Export LHDN CSV failed: ${err.message}`);
     }
   };
 
@@ -317,7 +361,18 @@ function TransactionsLedgerInner() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setShowLhdnPanel((v) => !v)}
+            className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+              showLhdnPanel
+                ? "bg-emerald-600/20 border-emerald-500/40 text-emerald-300"
+                : "bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-200"
+            }`}
+          >
+            <span>LHDN Tax</span>
+          </button>
           <button
             type="button"
             onClick={handleExportCSV}
@@ -336,6 +391,99 @@ function TransactionsLedgerInner() {
           </button>
         </div>
       </div>
+
+      {/* Collapsible Malaysia LHDN Annual Tax Relief Tracker */}
+      {showLhdnPanel && (
+        <div className="rounded-2xl border border-emerald-500/30 bg-[#111827] p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-white">
+                Malaysia LHDN Tax Relief Summary (YA {lhdnYear})
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Tag eligible receipts with an LHDN Relief category to track statutory annual limits and export e-Filing CSV.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <select
+                value={lhdnYear}
+                onChange={(e) => setLhdnYear(Number(e.target.value))}
+                className="rounded-lg bg-[#090d16] border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+              >
+                {[0, 1, 2].map((offset) => {
+                  const y = new Date().getFullYear() - offset;
+                  return (
+                    <option key={y} value={y}>
+                      YA {y}
+                    </option>
+                  );
+                })}
+              </select>
+              <button
+                type="button"
+                onClick={() => setTaxOnly((v) => !v)}
+                className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                  taxOnly
+                    ? "bg-emerald-600 border-emerald-500 text-white"
+                    : "bg-slate-900 border-slate-700 text-slate-300"
+                }`}
+              >
+                {taxOnly ? "Showing Tax Only" : "Filter Tax Items"}
+              </button>
+              <button
+                type="button"
+                onClick={handleExportLhdnCSV}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Export LHDN CSV</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {LHDN_TAX_CATEGORIES.map((cat) => {
+              const yearTotal = lhdnTxs
+                .filter(
+                  (t) =>
+                    t.taxCategory === cat.code &&
+                    new Date(t.date).getFullYear() === lhdnYear
+                )
+                .reduce((s, t) => s + t.amount, 0);
+              const pct =
+                cat.annualLimitMyr && cat.annualLimitMyr > 0
+                  ? Math.min(100, (yearTotal / cat.annualLimitMyr) * 100)
+                  : 0;
+              return (
+                <div
+                  key={cat.code}
+                  className="rounded-xl bg-[#090d16] border border-slate-800 p-3 space-y-1.5"
+                >
+                  <div className="text-[11px] font-semibold text-slate-200 truncate" title={cat.label}>
+                    {cat.label}
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2 text-xs tabular-nums">
+                    <span className="font-bold text-emerald-400">
+                      {formatCurrency(yearTotal, "MYR")}
+                    </span>
+                    <span className="text-[10px] text-slate-500">
+                      {cat.annualLimitMyr ? `/ RM ${cat.annualLimitMyr.toLocaleString()}` : "Uncapped"}
+                    </span>
+                  </div>
+                  {cat.annualLimitMyr && (
+                    <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${pct >= 100 ? "bg-amber-400" : "bg-emerald-500"}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {error && (
         <div role="alert" className="flex items-center justify-between gap-2 rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300">
@@ -516,6 +664,20 @@ function TransactionsLedgerInner() {
                           <option key={a.id} value={a.id}>{a.name}</option>
                         ))}
                       </select>
+                      {editType === "EXPENSE" && (
+                        <select
+                          value={editTaxCategory}
+                          onChange={(e) => setEditTaxCategory(e.target.value)}
+                          className="rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-white"
+                        >
+                          <option value="">No LHDN Tax Tag</option>
+                          {LHDN_TAX_CATEGORIES.map((tc) => (
+                            <option key={tc.code} value={tc.code}>
+                              LHDN: {tc.code}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                       {editType === "TRANSFER" && (
                         <select
                           value={editToAccountId}
@@ -598,6 +760,14 @@ function TransactionsLedgerInner() {
                           </>
                         )}
                         {tx.tags && <span className="text-cyan-400">{tx.tags}</span>}
+                        {tx.taxCategory && (
+                          <span
+                            title={getTaxCategoryMeta(tx.taxCategory)?.label || tx.taxCategory}
+                            className="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300"
+                          >
+                            LHDN: {tx.taxCategory}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>

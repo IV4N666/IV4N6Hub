@@ -66,6 +66,7 @@ export interface Transaction {
   source: TransactionSource;
   rawInput?: string | null;
   currency: string;
+  taxCategory?: string | null;
   accountId?: string | null;
   toAccountId?: string | null;
   account?: Account | null;

@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useApp } from "@/components/providers/AppProvider";
 import { SUPPORTED_CURRENCIES } from "@/lib/constants";
+import { PasskeyAndRulesSection } from "@/components/settings/PasskeyAndRulesSection";
 
 export default function SettingsPage() {
   const router = useRouter();
@@ -423,6 +424,9 @@ export default function SettingsPage() {
           </button>
         </div>
       </form>
+
+      {/* Phase 3: FaceID/Fingerprint Passkeys & Merchant Auto-Classification Rules */}
+      <PasskeyAndRulesSection />
     </div>
   );
 }
