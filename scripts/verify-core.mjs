@@ -156,6 +156,33 @@ async function run() {
   assert.equal(nwHistory[2].netWorth, 10000);
   // May net cashflow = +5000 - 15 = +4985 (transfer ignored), so Apr ending net worth = 10000 - 4985 = 5015
   assert.equal(nwHistory[1].netWorth, 5015);
+
+  // Zero-cost Smart Insights invariants
+  assert.equal(finance.getPreviousYearMonth("2026-01"), "2025-12");
+  assert.equal(finance.getPreviousYearMonth("2026-05"), "2026-04");
+  const prevMock = {
+    ...mayStats,
+    month: "2026-04",
+    totalExpense: 200,
+    categoryBreakdown: [{ category: "Food & Dining", total: 100, percentage: 50, color: "#000", count: 2 }],
+  };
+  const currMock = {
+    ...mayStats,
+    month: "2026-05",
+    totalExpense: 400,
+    categoryBreakdown: [{ category: "Food & Dining", total: 220, percentage: 55, color: "#000", count: 4 }],
+  };
+  const insights = finance.computeSmartInsights({
+    current: currMock,
+    previous: prevMock,
+    budgets: [{ category: "Food & Dining", monthlyLimit: 200 }],
+    openIousOwedToMe: 150,
+    openIousCount: 2,
+    currencySymbol: "RM",
+  });
+  assert.ok(insights.some((i) => i.id === "budget-over"), "Should detect over-budget");
+  assert.ok(insights.some((i) => i.id === "cat-spike"), "Should detect >=25% category spike");
+  assert.ok(insights.some((i) => i.id === "iou-open"), "Should surface open IOUs");
   console.log("✔ lib/finance-utils.ts passed");
 
   // 3b. Multi-currency FX invariants

@@ -43,7 +43,7 @@ function TransactionsLedgerInner() {
   const [searchQuery, setSearchQuery] = useState(searchParams.get("q") || "");
   const [debouncedQuery, setDebouncedQuery] = useState((searchParams.get("q") || "").trim());
   const [monthFilter, setMonthFilter] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState("ALL");
+  const [categoryFilter, setCategoryFilter] = useState(searchParams.get("category") || "ALL");
   const [typeFilter, setTypeFilter] = useState("ALL");
   const [accountFilter, setAccountFilter] = useState(searchParams.get("accountId") || "ALL");
   const [sourceFilter, setSourceFilter] = useState("ALL");
@@ -86,6 +86,8 @@ function TransactionsLedgerInner() {
   useEffect(() => {
     const paramAcc = searchParams.get("accountId");
     if (paramAcc) setAccountFilter(paramAcc);
+    const paramCat = searchParams.get("category");
+    if (paramCat) setCategoryFilter(paramCat);
     const paramQ = searchParams.get("q");
     if (paramQ !== null) {
       setSearchQuery(paramQ);

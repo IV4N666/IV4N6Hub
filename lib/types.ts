@@ -172,7 +172,7 @@ export interface AIParsedExpense {
   iouPerson?: string | null;
   iouDirection?: "OWED_TO_ME" | "I_OWE";
   goalName?: string | null;
-  cancelTarget?: "TRANSACTION" | "TODO" | "NOTE" | "LAST";
+  cancelTarget?: "TRANSACTION" | "TODO" | "NOTE" | "IOU" | "LAST";
   isMissingDetails?: boolean;
   missingFields?: string[];
   transcript?: string;

@@ -3,6 +3,8 @@ import { db } from "@/lib/db";
 import {
   serializeAccount,
   serializeBudget,
+  serializeGoal,
+  serializeIou,
   serializeRecurringBill,
   serializeTransaction,
   toMoneyNumber,
@@ -133,19 +135,23 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const [accounts, budgets, recurring, transactions, todos, notes] = await Promise.all([
-      db.account.findMany({ orderBy: { createdAt: "asc" } }),
-      db.categoryBudget.findMany({ orderBy: { category: "asc" } }),
-      db.recurringBill.findMany({ orderBy: { createdAt: "asc" } }),
-      db.transaction.findMany({ orderBy: { date: "desc" } }),
-      db.todoTask.findMany({ orderBy: { createdAt: "desc" } }),
-      db.note.findMany({ orderBy: { createdAt: "desc" } }),
-    ]);
+    const [accounts, budgets, recurring, transactions, todos, notes, merchantRules, savingsGoals, iouRecords] =
+      await Promise.all([
+        db.account.findMany({ orderBy: { createdAt: "asc" } }),
+        db.categoryBudget.findMany({ orderBy: { category: "asc" } }),
+        db.recurringBill.findMany({ orderBy: { createdAt: "asc" } }),
+        db.transaction.findMany({ orderBy: { date: "desc" } }),
+        db.todoTask.findMany({ orderBy: { createdAt: "desc" } }),
+        db.note.findMany({ orderBy: { createdAt: "desc" } }),
+        db.merchantRule.findMany({ orderBy: { createdAt: "desc" } }),
+        db.savingsGoal.findMany({ orderBy: { createdAt: "desc" } }),
+        db.iouRecord.findMany({ orderBy: { createdAt: "desc" } }),
+      ]);
 
     return NextResponse.json({
       success: true,
       exportedAt: new Date().toISOString(),
-      version: "2.2",
+      version: "2.3",
       stats: {
         accountsCount: accounts.length,
         transactionsCount: transactions.length,
@@ -153,6 +159,9 @@ export async function GET(request: NextRequest) {
         recurringCount: recurring.length,
         todosCount: todos.length,
         notesCount: notes.length,
+        merchantRulesCount: merchantRules.length,
+        savingsGoalsCount: savingsGoals.length,
+        iouRecordsCount: iouRecords.length,
       },
       data: {
         accounts: accounts.map(serializeAccount),
@@ -161,6 +170,9 @@ export async function GET(request: NextRequest) {
         transactions: transactions.map(serializeTransaction),
         todos,
         notes,
+        merchantRules,
+        savingsGoals: savingsGoals.map(serializeGoal),
+        iouRecords: iouRecords.map(serializeIou),
       },
     });
   } catch (error) {
@@ -185,6 +197,9 @@ export async function POST(request: NextRequest) {
       transactions: txs = [],
       todos = [],
       notes = [],
+      merchantRules = [],
+      savingsGoals = [],
+      iouRecords = [],
     } = body.data.data;
 
     if (!Array.isArray(accounts) || !Array.isArray(txs)) {
@@ -353,6 +368,86 @@ export async function POST(request: NextRequest) {
               category: n.category || "General",
               isPinned: Boolean(n.isPinned),
               color: n.color || "#3b82f6",
+            },
+          });
+        }
+
+        for (const r of Array.isArray(merchantRules) ? merchantRules : []) {
+          if (!r?.keyword || !r?.category) continue;
+          const kw = String(r.keyword).trim().toLowerCase();
+          if (kw.length < 2) continue;
+          await tx.merchantRule.upsert({
+            where: { keyword: kw },
+            create: {
+              keyword: kw,
+              category: String(r.category),
+              subCategory: r.subCategory || null,
+              accountId: r.accountId || null,
+              taxCategory: r.taxCategory || null,
+            },
+            update: {
+              category: String(r.category),
+              subCategory: r.subCategory || null,
+              accountId: r.accountId || null,
+              taxCategory: r.taxCategory || null,
+            },
+          });
+        }
+
+        for (const g of Array.isArray(savingsGoals) ? savingsGoals : []) {
+          if (!g?.id || !g?.name) continue;
+          const target = Math.max(0.01, Number(g.targetAmount) || 0.01);
+          const current = Math.max(0, Number(g.currentAmount) || 0);
+          await tx.savingsGoal.upsert({
+            where: { id: g.id },
+            create: {
+              id: g.id,
+              name: String(g.name),
+              targetAmount: target,
+              currentAmount: current,
+              currency: g.currency || "MYR",
+              deadline: g.deadline ? new Date(g.deadline) : null,
+              color: g.color || "#10b981",
+              isCompleted: Boolean(g.isCompleted),
+            },
+            update: {
+              name: String(g.name),
+              targetAmount: target,
+              currentAmount: current,
+              currency: g.currency || "MYR",
+              deadline: g.deadline ? new Date(g.deadline) : null,
+              color: g.color || "#10b981",
+              isCompleted: Boolean(g.isCompleted),
+            },
+          });
+        }
+
+        for (const iou of Array.isArray(iouRecords) ? iouRecords : []) {
+          if (!iou?.id || !iou?.personName) continue;
+          const amt = Math.max(0.01, Number(iou.amount) || 0.01);
+          const paid = Math.max(0, Number(iou.paidAmount) || 0);
+          await tx.iouRecord.upsert({
+            where: { id: iou.id },
+            create: {
+              id: iou.id,
+              personName: String(iou.personName),
+              direction: iou.direction === "I_OWE" ? "I_OWE" : "OWED_TO_ME",
+              amount: amt,
+              paidAmount: paid,
+              currency: iou.currency || "MYR",
+              description: iou.description || null,
+              status: iou.status === "SETTLED" ? "SETTLED" : "OPEN",
+              dueDate: iou.dueDate ? new Date(iou.dueDate) : null,
+            },
+            update: {
+              personName: String(iou.personName),
+              direction: iou.direction === "I_OWE" ? "I_OWE" : "OWED_TO_ME",
+              amount: amt,
+              paidAmount: paid,
+              currency: iou.currency || "MYR",
+              description: iou.description || null,
+              status: iou.status === "SETTLED" ? "SETTLED" : "OPEN",
+              dueDate: iou.dueDate ? new Date(iou.dueDate) : null,
             },
           });
         }

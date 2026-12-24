@@ -31,7 +31,8 @@ import {
   UpcomingBillsStrip,
   UpcomingBillForecastItem,
 } from "@/components/finance/UpcomingBillsStrip";
-import type { SafeToSpendStats, NetWorthPoint } from "@/lib/finance-utils";
+import { SmartInsightsBar } from "@/components/finance/SmartInsightsBar";
+import type { SafeToSpendStats, NetWorthPoint, SmartInsightItem } from "@/lib/finance-utils";
 import { useApp } from "@/components/providers/AppProvider";
 import { APP_REFRESH_EVENT } from "@/lib/constants";
 import { format, subMonths, addMonths, isValid, parse } from "date-fns";
@@ -80,6 +81,7 @@ function FinanceDashboardContent() {
   const [netWorthHistory, setNetWorthHistory] = useState<NetWorthPoint[]>([]);
   const [upcomingBills30d, setUpcomingBills30d] = useState<UpcomingBillForecastItem[]>([]);
   const [upcomingBills30dTotal, setUpcomingBills30dTotal] = useState(0);
+  const [insights, setInsights] = useState<SmartInsightItem[]>([]);
   const [fxInfo, setFxInfo] = useState<{
     baseCurrency: string;
     isMultiCurrency: boolean;
@@ -174,6 +176,7 @@ function FinanceDashboardContent() {
         setNetWorthHistory(statsData.netWorthHistory || []);
         setUpcomingBills30d(statsData.upcomingBills30d || []);
         setUpcomingBills30dTotal(statsData.upcomingBills30dTotal || 0);
+        setInsights(statsData.insights || []);
         setFxInfo(statsData.fxInfo || null);
       } else {
         errors.push(statsData.error || "Failed to load financial statistics.");
@@ -412,6 +415,9 @@ function FinanceDashboardContent() {
       {/* Only render financial totals & lists when data succeeded or already loaded */}
       {(hasLoadedData || !fetchError) && (
         <>
+          {/* Zero-Cost Proactive Smart Financial Pulse */}
+          <SmartInsightsBar insights={insights} />
+
           {/* Multi-Account Balances & Net Worth */}
           <AccountBalanceGrid
             accounts={accounts}

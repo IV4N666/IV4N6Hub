@@ -568,8 +568,8 @@ Classify each item's "intent" into one of:
    - Adding savings into a savings goal / Tabung (e.g. "往日本旅游存钱罐存500", "存300进备用金").
    - Extract: goalName (name of the goal), amount (positive number; negative only if withdrawing), currency, description.
 7. "CANCEL":
-   - Undo/delete recent transaction, todo, or note ("撤销", "取消刚刚那笔", "delete that note").
-   - Extract cancelTarget: "TRANSACTION" | "TODO" | "NOTE" | "LAST".
+   - Undo/delete recent transaction, todo, note, or IOU ("撤销", "取消刚刚那笔", "撤销刚刚的借还", "delete that note").
+   - Extract cancelTarget: "TRANSACTION" | "TODO" | "NOTE" | "IOU" | "LAST".
 8. "UPDATE_TRANSACTION":
    - User is ONLY replying to add tags, merchant name, account, or corrected amount to the transaction JUST logged in Recent Conversation History (e.g. "是麦当劳 #mcd", "用TNG付的", "改一下金额是35").
    - NEVER use UPDATE_TRANSACTION when the user is logging a fresh batch of multiple items.
@@ -582,7 +582,7 @@ Return ONLY valid JSON matching this schema:
   "items": [
     {
       "intent": "EXPENSE" | "INCOME" | "TRANSFER" | "TODO" | "NOTE" | "IOU" | "GOAL_CONTRIBUTE" | "CLARIFICATION" | "CANCEL" | "UPDATE_TRANSACTION" | "DATA_QUERY",
-      "cancelTarget": "TRANSACTION" | "TODO" | "NOTE" | "LAST" | null,
+      "cancelTarget": "TRANSACTION" | "TODO" | "NOTE" | "IOU" | "LAST" | null,
       "amount": number,
       "type": "EXPENSE" | "INCOME" | "TRANSFER",
       "category": string,
@@ -1750,10 +1750,51 @@ export async function answerDataQueryWithAI(
     recentTransactions: Array<{ date: string; description: string; amount: number; type: string; category: string; subCategory?: string | null; accountName?: string | null }>;
     pendingTodos: Array<{ title: string; priority: string; dueDate?: string | null }>;
     recentNotes: Array<{ title: string; content: string; category: string }>;
+    savingsGoals?: Array<{ name: string; currentAmount: number; targetAmount: number; currency: string; isCompleted: boolean }>;
+    openIous?: Array<{ personName: string; direction: string; remaining: number; currency: string; description?: string | null }>;
+    lhdnYearTotals?: Array<{ code: string; label: string; spent: number; annualLimitMyr: number | null }>;
+    activeBills?: Array<{ name: string; amount: number; currency: string; frequency: string; nextDueDate: string }>;
   },
   userApiKey?: string
 ): Promise<string> {
   const apiKey = userApiKey || process.env.GEMINI_API_KEY;
+  const goalsText =
+    dbSnapshot.savingsGoals && dbSnapshot.savingsGoals.length > 0
+      ? dbSnapshot.savingsGoals
+          .map((g) => {
+            const pct = g.targetAmount > 0 ? Math.min(100, (g.currentAmount / g.targetAmount) * 100).toFixed(0) : "0";
+            return `- ${g.name}: ${g.currency} ${g.currentAmount.toFixed(2)} / ${g.targetAmount.toFixed(2)} (${pct}%${g.isCompleted ? " · 已达成" : ""})`;
+          })
+          .join("\n")
+      : "暂无存钱罐目标";
+
+  const iouText =
+    dbSnapshot.openIous && dbSnapshot.openIous.length > 0
+      ? dbSnapshot.openIous
+          .map(
+            (i) =>
+              `- ${i.direction === "I_OWE" ? `我欠 ${i.personName}` : `${i.personName} 欠我`}: ${i.currency} ${i.remaining.toFixed(2)}${i.description ? ` (${i.description})` : ""}`
+          )
+          .join("\n")
+      : "暂无未结清借还/AA";
+
+  const lhdnText =
+    dbSnapshot.lhdnYearTotals && dbSnapshot.lhdnYearTotals.length > 0
+      ? dbSnapshot.lhdnYearTotals
+          .map(
+            (t) =>
+              `- ${t.code} (${t.label}): RM ${t.spent.toFixed(2)}${t.annualLimitMyr ? ` / 法定上限 RM ${t.annualLimitMyr}` : ""}`
+          )
+          .join("\n")
+      : "今年暂无已打标 LHDN 报税减免记录";
+
+  const billsText =
+    dbSnapshot.activeBills && dbSnapshot.activeBills.length > 0
+      ? dbSnapshot.activeBills
+          .map((b) => `- ${b.name}: ${b.currency} ${b.amount.toFixed(2)} (${b.frequency}, 下次到期 ${b.nextDueDate})`)
+          .join("\n")
+      : "暂无活跃周期账单";
+
   if (apiKey) {
     try {
       const genAI = new GoogleGenerativeAI(apiKey);
@@ -1769,6 +1810,18 @@ export async function answerDataQueryWithAI(
 
 【当前账户资产余额】:
 ${dbSnapshot.accounts.map((a) => `- ${a.name} (${a.type}): ${a.currency} ${a.balance.toFixed(2)}`).join("\n") || "暂无账户"}
+
+【未结清 AA 垫付 / 借还 (IOU)】:
+${iouText}
+
+【存钱罐目标进度 (Savings Goals)】:
+${goalsText}
+
+【本年度马来西亚 LHDN 报税减免汇总】:
+${lhdnText}
+
+【活跃周期固定账单】:
+${billsText}
 
 【最近 15 笔交易流水】:
 ${dbSnapshot.recentTransactions.map((t) => `- [${t.date}] ${t.type === "INCOME" ? "+" : "-"}${dbSnapshot.defaultCurrency} ${t.amount.toFixed(2)} | ${t.description} (${t.category}${t.subCategory ? ` / ${t.subCategory}` : ""})${t.accountName ? ` [${t.accountName}]` : ""}`).join("\n") || "暂无交易"}
@@ -1802,6 +1855,6 @@ ${dbSnapshot.recentNotes.map((n) => `- ${n.title}: ${n.content.slice(0, 80)}`).j
     .map((a) => `• ${a.name}: ${a.currency} ${a.balance.toFixed(2)}`)
     .join("\n");
 
-  return `📊 **${dbSnapshot.month} 账本实时数据汇总**\n\n💰 **本月收支**：\n• 总支出：${dbSnapshot.defaultCurrency} ${dbSnapshot.totalMonthExpense.toFixed(2)}\n• 总收入：${dbSnapshot.defaultCurrency} ${dbSnapshot.totalMonthIncome.toFixed(2)}\n\n📂 **分类支出**：\n${catLines || "• 暂无记录"}\n\n💳 **账户余额**：\n${accLines || "• 暂无账户"}\n\n📋 **待办事项**：共 ${dbSnapshot.pendingTodos.length} 项待完成`;
+  return `📊 **${dbSnapshot.month} 账本实时数据汇总**\n\n💰 **本月收支**：\n• 总支出：${dbSnapshot.defaultCurrency} ${dbSnapshot.totalMonthExpense.toFixed(2)}\n• 总收入：${dbSnapshot.defaultCurrency} ${dbSnapshot.totalMonthIncome.toFixed(2)}\n\n📂 **分类支出**：\n${catLines || "• 暂无记录"}\n\n💳 **账户余额**：\n${accLines || "• 暂无账户"}\n\n🤝 **未结清借还**：\n${iouText}\n\n🎯 **存钱罐**：\n${goalsText}\n\n📋 **待办事项**：共 ${dbSnapshot.pendingTodos.length} 项待完成`;
 }
 

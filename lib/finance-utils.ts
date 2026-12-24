@@ -307,3 +307,98 @@ export function computeNetWorthHistory(
 
   return points;
 }
+
+export interface SmartInsightItem {
+  id: string;
+  tone: "warning" | "positive" | "info";
+  text: string;
+  href?: string;
+}
+
+export function getPreviousYearMonth(yearMonth: string): string {
+  const { year, month } = getMytMonthRange(yearMonth);
+  const prevMonth = month === 1 ? 12 : month - 1;
+  const prevYear = month === 1 ? year - 1 : year;
+  return `${prevYear}-${String(prevMonth).padStart(2, "0")}`;
+}
+
+/**
+ * Deterministic, zero-API-cost financial pulse insights comparing current month
+ * against previous month, category budgets, and open IOUs.
+ */
+export function computeSmartInsights(params: {
+  current: MonthlyStats;
+  previous: MonthlyStats;
+  budgets: Array<{ category: string; monthlyLimit: number }>;
+  openIousOwedToMe?: number;
+  openIousCount?: number;
+  currencySymbol?: string;
+}): SmartInsightItem[] {
+  const { current, previous, budgets, openIousOwedToMe = 0, openIousCount = 0, currencySymbol = "RM" } = params;
+  const insights: SmartInsightItem[] = [];
+
+  // 1. Over-budget / near-limit warnings (>= 85%)
+  const spentByCat = new Map(current.categoryBreakdown.map((c) => [c.category, c.total]));
+  const overLimit: string[] = [];
+  const nearLimit: string[] = [];
+  for (const b of budgets) {
+    if (!Number.isFinite(b.monthlyLimit) || b.monthlyLimit <= 0) continue;
+    const spent = spentByCat.get(b.category) || 0;
+    const ratio = spent / b.monthlyLimit;
+    if (ratio >= 1) overLimit.push(b.category);
+    else if (ratio >= 0.85) nearLimit.push(b.category);
+  }
+  if (overLimit.length > 0) {
+    insights.push({
+      id: "budget-over",
+      tone: "warning",
+      text: `Budget exceeded in ${overLimit.slice(0, 2).join(", ")}${overLimit.length > 2 ? ` (+${overLimit.length - 2})` : ""}`,
+    });
+  } else if (nearLimit.length > 0) {
+    insights.push({
+      id: "budget-near",
+      tone: "warning",
+      text: `Approaching budget limit (85%+) in ${nearLimit.slice(0, 2).join(", ")}`,
+    });
+  }
+
+  // 2. Top surging category vs previous month (>= +25% and >= 50 currency units)
+  const prevByCat = new Map(previous.categoryBreakdown.map((c) => [c.category, c.total]));
+  let topSpike: { category: string; pct: number; diff: number } | null = null;
+  for (const c of current.categoryBreakdown) {
+    const prevAmt = prevByCat.get(c.category) || 0;
+    if (prevAmt < 20) continue;
+    const diff = roundMoney(c.total - prevAmt);
+    const pct = Math.round((diff / prevAmt) * 100);
+    if (pct >= 25 && diff >= 50 && (!topSpike || diff > topSpike.diff)) {
+      topSpike = { category: c.category, pct, diff };
+    }
+  }
+  if (topSpike) {
+    insights.push({
+      id: "cat-spike",
+      tone: "warning",
+      text: `${topSpike.category} is +${topSpike.pct}% (+${currencySymbol}${topSpike.diff.toFixed(0)}) vs ${previous.month}`,
+      href: `/transactions?category=${encodeURIComponent(topSpike.category)}`,
+    });
+  } else if (previous.totalExpense > 100 && current.totalExpense > 0 && current.totalExpense < previous.totalExpense * 0.85) {
+    const savedPct = Math.round(((previous.totalExpense - current.totalExpense) / previous.totalExpense) * 100);
+    insights.push({
+      id: "spend-down",
+      tone: "positive",
+      text: `Total spend is ${savedPct}% lower than ${previous.month}`,
+    });
+  }
+
+  // 3. Open IOU receivable nudge
+  if (openIousCount > 0 && openIousOwedToMe > 0) {
+    insights.push({
+      id: "iou-open",
+      tone: "info",
+      text: `${openIousCount} open IOU${openIousCount > 1 ? "s" : ""} · ${currencySymbol}${openIousOwedToMe.toFixed(2)} owed to you`,
+      href: "/accounts",
+    });
+  }
+
+  return insights.slice(0, 3);
+}

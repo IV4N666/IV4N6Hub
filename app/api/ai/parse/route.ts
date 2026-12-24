@@ -14,13 +14,15 @@ import {
 } from "@/lib/ledger";
 import {
   getMytCurrentMonth,
+  getMytCurrentYear,
   getMytMonthRange,
+  getMytYearRange,
   parseUserDate,
   toMytDateString,
   roundMoney,
 } from "@/lib/date-utils";
 import { requireAuth, handleApiError } from "@/lib/api-utils";
-import { DEFAULT_CURRENCY } from "@/lib/constants";
+import { DEFAULT_CURRENCY, LHDN_TAX_CATEGORIES } from "@/lib/constants";
 import { AIParsedExpense } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -40,17 +42,35 @@ interface ExecuteContext {
 async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteContext) {
   const { text, defaultCurrency, autoSave, source, userApiKey, accounts, rules, allowRecentUpdate } = ctx;
 
-  // 1. DATA_QUERY
+  // 1. DATA_QUERY (Omniscient snapshot: cashflow, accounts, IOUs, goals, LHDN, bills, todos, notes)
   if (parsedResult.intent === "DATA_QUERY") {
     const curMonth = getMytCurrentMonth();
     const { start: startOfMonth, end: endOfMonth } = getMytMonthRange(curMonth);
+    const { start: startOfYear, end: endOfYear } = getMytYearRange(getMytCurrentYear());
 
-    const [monthTxs, allAccounts, recentTxs, pendingTodos, recentNotes] = await Promise.all([
+    const [
+      monthTxs,
+      allAccounts,
+      recentTxs,
+      pendingTodos,
+      recentNotes,
+      savingsGoals,
+      openIous,
+      lhdnYearTxs,
+      activeBills,
+    ] = await Promise.all([
       db.transaction.findMany({ where: { date: { gte: startOfMonth, lte: endOfMonth } } }),
       db.account.findMany({ where: { isArchived: false }, orderBy: { balance: "desc" } }),
       db.transaction.findMany({ take: 15, orderBy: { date: "desc" }, include: { account: true } }),
       db.todoTask.findMany({ where: { status: "PENDING" }, take: 10, orderBy: { createdAt: "desc" } }),
       db.note.findMany({ take: 8, orderBy: { createdAt: "desc" } }),
+      db.savingsGoal.findMany({ orderBy: { createdAt: "desc" } }),
+      db.iouRecord.findMany({ where: { status: "OPEN" }, orderBy: { createdAt: "desc" } }),
+      db.transaction.findMany({
+        where: { taxCategory: { not: null }, date: { gte: startOfYear, lte: endOfYear } },
+        select: { taxCategory: true, amount: true },
+      }),
+      db.recurringBill.findMany({ where: { isActive: true }, orderBy: { nextDueDate: "asc" } }),
     ]);
 
     let totalMonthExpense = 0;
@@ -65,6 +85,18 @@ async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteCo
         totalMonthIncome += amt;
       }
     }
+
+    const lhdnMap = new Map<string, number>();
+    for (const t of lhdnYearTxs) {
+      if (!t.taxCategory) continue;
+      lhdnMap.set(t.taxCategory, roundMoney((lhdnMap.get(t.taxCategory) || 0) + toMoneyNumber(t.amount)));
+    }
+    const lhdnYearTotals = LHDN_TAX_CATEGORIES.filter((c) => (lhdnMap.get(c.code) || 0) > 0).map((c) => ({
+      code: c.code,
+      label: c.label,
+      spent: lhdnMap.get(c.code) || 0,
+      annualLimitMyr: c.annualLimitMyr,
+    }));
 
     const queryAnswer = await answerDataQueryWithAI(
       parsedResult.description || text || parsedResult.transcript || "本月财务与待办汇总",
@@ -98,6 +130,28 @@ async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteCo
           title: n.title,
           content: n.content,
           category: n.category,
+        })),
+        savingsGoals: savingsGoals.map((g) => ({
+          name: g.name,
+          currentAmount: toMoneyNumber(g.currentAmount),
+          targetAmount: toMoneyNumber(g.targetAmount),
+          currency: g.currency,
+          isCompleted: g.isCompleted,
+        })),
+        openIous: openIous.map((i) => ({
+          personName: i.personName,
+          direction: i.direction,
+          remaining: roundMoney(Math.max(0, toMoneyNumber(i.amount) - toMoneyNumber(i.paidAmount))),
+          currency: i.currency,
+          description: i.description,
+        })),
+        lhdnYearTotals,
+        activeBills: activeBills.map((b) => ({
+          name: b.name,
+          amount: toMoneyNumber(b.amount),
+          currency: b.currency,
+          frequency: b.frequency,
+          nextDueDate: toMytDateString(b.nextDueDate),
         })),
       },
       userApiKey
@@ -137,6 +191,22 @@ async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteCo
         return { intent: "CANCEL", parsed: parsedResult, message: `🚫 已删除最近便签：“${latestNote.title}”` };
       }
       return { intent: "CANCEL", parsed: parsedResult, message: "24 小时内未找到可删除的便签。" };
+    }
+
+    if (target === "IOU") {
+      const latestIou = await db.iouRecord.findFirst({
+        where: { createdAt: { gte: cutoff } },
+        orderBy: { createdAt: "desc" },
+      });
+      if (latestIou) {
+        await db.iouRecord.delete({ where: { id: latestIou.id } });
+        return {
+          intent: "CANCEL",
+          parsed: parsedResult,
+          message: `🚫 已删除最近借还记录：${latestIou.personName} (${latestIou.currency} ${toMoneyNumber(latestIou.amount).toFixed(2)})`,
+        };
+      }
+      return { intent: "CANCEL", parsed: parsedResult, message: "24 小时内未找到可删除的借还记录。" };
     }
 
     const latestTx = await db.transaction.findFirst({

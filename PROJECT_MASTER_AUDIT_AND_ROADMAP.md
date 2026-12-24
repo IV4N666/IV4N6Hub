@@ -411,6 +411,7 @@ flowchart TD
 - [x] **「改一次记一辈子」1-Tap 商户自学习**：`AiChat.tsx` 与 `app/transactions/page.tsx` 行内编辑面板均新增「记住此商户规则」勾选框，保存时同步写入 `MerchantRule`。
 - [x] **未来 30 天账单现金流预测与余额不足预警**：`/api/finance/stats` 按账户累计比对未来 30 天待扣账单与当前余额，在 `/finance` 通过 `UpcomingBillsStrip` 展示倒计时、差额预警与一键 `Pay` 扣款。
 - [x] **细节体验打磨**：`public/sw.js` 离线页移除内联 `onclick` 保持 CSP 洁净；首页 `RecentTransactions` 支持 LHDN 标签显示并点击直达 `/transactions?q=...` 筛选编辑。
+- [x] **全量数据闭环 & 零成本智能脉搏**：`backup/route.ts` 升级 v2.3 完整导出并原子恢复 `merchantRules`、`savingsGoals`、`iouRecords`；`DATA_QUERY` 注入实时 IOU/存钱罐/LHDN/固定账单快照且支持语音撤销 IOU；`/finance` 新增零 Token 消耗的环比异动与超预算提醒条 `SmartInsightsBar`。
 
 ---
 

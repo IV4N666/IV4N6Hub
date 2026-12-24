@@ -5,6 +5,8 @@ import {
   computeYearlyStats,
   computeSafeToSpend,
   computeNetWorthHistory,
+  computeSmartInsights,
+  getPreviousYearMonth,
 } from "@/lib/finance-utils";
 import {
   computeAccountSummary,
@@ -21,7 +23,7 @@ import {
 } from "@/lib/date-utils";
 import { convertCurrency, detectMultiCurrency, getFxRates } from "@/lib/fx";
 import { requireAuth, handleApiError } from "@/lib/api-utils";
-import { DEFAULT_CURRENCY } from "@/lib/constants";
+import { DEFAULT_CURRENCY, getCurrencySymbol } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 
@@ -69,7 +71,7 @@ export async function GET(request: NextRequest) {
 
     const next30dCutoff = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
 
-    const [rawTransactions, budgets, activeAccounts, upcomingBills, bills30d] = await Promise.all([
+    const [rawTransactions, budgets, activeAccounts, upcomingBills, bills30d, openIous] = await Promise.all([
       db.transaction.findMany({
         where: { date: { gte: yearStart, lte: yearEnd } },
         select: {
@@ -108,6 +110,10 @@ export async function GET(request: NextRequest) {
         },
         orderBy: { nextDueDate: "asc" },
       }),
+      db.iouRecord.findMany({
+        where: { status: "OPEN", direction: "OWED_TO_ME" },
+        select: { amount: true, paidAmount: true, currency: true },
+      }),
     ]);
 
     const isMultiCurrency =
@@ -130,7 +136,23 @@ export async function GET(request: NextRequest) {
 
     const serializedBudgets = budgets.map(serializeBudget);
     const monthly = computeMonthlyStats(transactions as any, month);
+    const prevMonth = computeMonthlyStats(transactions as any, getPreviousYearMonth(month));
     const yearly = computeYearlyStats(transactions as any, year);
+
+    const openIousOwedToMe = roundMoney(
+      openIous.reduce((sum, i) => {
+        const rem = Math.max(0, toMoneyNumber(i.amount) - toMoneyNumber(i.paidAmount));
+        return sum + convertCurrency(rem, i.currency, defaultCurrency, fxTable.rates);
+      }, 0)
+    );
+    const insights = computeSmartInsights({
+      current: monthly,
+      previous: prevMonth,
+      budgets: serializedBudgets,
+      openIousOwedToMe,
+      openIousCount: openIous.length,
+      currencySymbol: getCurrencySymbol(defaultCurrency),
+    });
 
     const upcomingBillsTotal = roundMoney(
       upcomingBills.reduce(
@@ -213,6 +235,7 @@ export async function GET(request: NextRequest) {
       budgets: serializedBudgets,
       safeToSpend,
       netWorthHistory,
+      insights,
       upcomingBills30d,
       upcomingBills30dTotal: roundMoney(upcomingBills30dTotal),
       fxInfo: {
