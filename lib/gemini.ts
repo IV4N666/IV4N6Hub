@@ -1,7 +1,7 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { AIParsedExpense } from "./types";
 import { CATEGORY_DEFINITIONS } from "./category-meta";
-import { DEFAULT_CURRENCY } from "./constants";
+import { DEFAULT_CURRENCY, VALID_TAX_CATEGORY_CODES } from "./constants";
 import { getMytTodayString } from "./date-utils";
 
 export interface OCRReceiptResult {
@@ -539,6 +539,16 @@ Classify each item's "intent" into one of:
      * Supper: "宵夜", "supper", "深夜外卖", "烧烤", "撸串", "lok lok", "深夜糖水" -> "Food & Dining", subCategory: "Supper / Late-Night (宵夜)".
      * Tickets: "门票", "tickets", "电影票", "演唱会门票", "展会入场券" -> "Entertainment & Leisure", subCategory: "Tickets & Passes (门票/票券)".
      * Gambling: "赌博", "买字", "买万字", "4D", "Toto", "Magnum", "Damacai", "云顶", "Casino", "麻将", "买球" -> "Gambling & Lottery".
+   - Optional Malaysia LHDN Tax Relief auto-tagging ("taxCategory" on EXPENSE ONLY, otherwise null):
+     * "LIFESTYLE": books, laptop/PC/smartphone/tablet, broadband internet (Unifi/TIME/Maxis Fibre)
+     * "SPORTS": gym membership, badminton/running shoes/sports equipment, court booking
+     * "MEDICAL": clinic, hospital, dental, vaccination, full health checkup
+     * "EDUCATION": university/degree/upskilling course fees
+     * "INSURANCE_EPF": life insurance, EPF voluntary contribution
+     * "MEDICAL_INSURANCE": medical/health/education insurance
+     * "EV_CHARGING": EV charger/charging subscription
+     * "ZAKAT_DONATION": zakat or approved charity donation
+     * Only set taxCategory when clearly eligible or user mentions "报税"/"LHDN"/"tax relief"; otherwise null.
    - Convert Chinese/spoken numerals (十五块半 -> 15.5, 二十五 -> 25, 一百二 -> 120). Supports Mandarin, Cantonese, Malay, English.
    - Multi-turn context: if answering a previous clarification question in Conversation History, combine context to complete the record.
 2. "CLARIFICATION":
@@ -551,13 +561,19 @@ Classify each item's "intent" into one of:
 4. "NOTE":
    - Memo, password, idea, or note (e.g. "记一下门禁密码8842").
    - Extract: noteTitle, noteContent, noteCategory ("Personal" | "Work" | "Idea" | "General").
-5. "CANCEL":
+5. "IOU":
+   - Split bill / paid on behalf of a friend / lending or borrowing money (e.g. "帮Alex垫付晚饭120", "Alex欠我50", "借了小明300").
+   - Extract: iouPerson (person's name), iouDirection ("OWED_TO_ME" if they owe user / user paid for them; "I_OWE" if user borrowed / owes them), amount, currency, description.
+6. "GOAL_CONTRIBUTE":
+   - Adding savings into a savings goal / Tabung (e.g. "往日本旅游存钱罐存500", "存300进备用金").
+   - Extract: goalName (name of the goal), amount (positive number; negative only if withdrawing), currency, description.
+7. "CANCEL":
    - Undo/delete recent transaction, todo, or note ("撤销", "取消刚刚那笔", "delete that note").
    - Extract cancelTarget: "TRANSACTION" | "TODO" | "NOTE" | "LAST".
-6. "UPDATE_TRANSACTION":
+8. "UPDATE_TRANSACTION":
    - User is ONLY replying to add tags, merchant name, account, or corrected amount to the transaction JUST logged in Recent Conversation History (e.g. "是麦当劳 #mcd", "用TNG付的", "改一下金额是35").
    - NEVER use UPDATE_TRANSACTION when the user is logging a fresh batch of multiple items.
-7. "DATA_QUERY":
+9. "DATA_QUERY":
    - Question about spending stats, account balances, recent transactions, todos, or notes (e.g. "这个月花了多少", "账户余额还有多少"). Set description to the exact question asked, amount: 0.
 
 Return ONLY valid JSON matching this schema:
@@ -565,7 +581,7 @@ Return ONLY valid JSON matching this schema:
   ${isAudio ? '"transcript": string (verbatim speech transcription in original language),\n  ' : ""}"replyMessage": string (brief friendly overall summary in user\'s language),
   "items": [
     {
-      "intent": "EXPENSE" | "INCOME" | "TRANSFER" | "TODO" | "NOTE" | "CLARIFICATION" | "CANCEL" | "UPDATE_TRANSACTION" | "DATA_QUERY",
+      "intent": "EXPENSE" | "INCOME" | "TRANSFER" | "TODO" | "NOTE" | "IOU" | "GOAL_CONTRIBUTE" | "CLARIFICATION" | "CANCEL" | "UPDATE_TRANSACTION" | "DATA_QUERY",
       "cancelTarget": "TRANSACTION" | "TODO" | "NOTE" | "LAST" | null,
       "amount": number,
       "type": "EXPENSE" | "INCOME" | "TRANSFER",
@@ -575,6 +591,7 @@ Return ONLY valid JSON matching this schema:
       "currency": string,
       "date": string,
       "tags": string | null,
+      "taxCategory": "LIFESTYLE" | "SPORTS" | "MEDICAL" | "EDUCATION" | "INSURANCE_EPF" | "MEDICAL_INSURANCE" | "EV_CHARGING" | "ZAKAT_DONATION" | null,
       "accountId": string | null,
       "accountName": string | null,
       "toAccountId": string | null,
@@ -585,6 +602,9 @@ Return ONLY valid JSON matching this schema:
       "noteTitle": string | null,
       "noteContent": string | null,
       "noteCategory": string | null,
+      "iouPerson": string | null,
+      "iouDirection": "OWED_TO_ME" | "I_OWE" | null,
+      "goalName": string | null,
       "isMissingDetails": boolean,
       "missingFields": string[],
       "replyMessage": string,
@@ -645,6 +665,10 @@ function normalizeParsedItem(
       ? "TRANSFER"
       : "EXPENSE";
 
+  const rawTax = typeof raw?.taxCategory === "string" ? raw.taxCategory.trim().toUpperCase() : "";
+  const validTaxCategory =
+    type === "EXPENSE" && VALID_TAX_CATEGORY_CODES.has(rawTax) ? rawTax : null;
+
   return {
     amount,
     type,
@@ -659,6 +683,7 @@ function normalizeParsedItem(
     currency: raw?.currency || defaultCurrency,
     date: raw?.date || today,
     tags: raw?.tags || undefined,
+    taxCategory: validTaxCategory,
     confidence: Number(raw?.confidence) || 0.92,
     transcript,
     accountId: matchedAccountId,
@@ -674,6 +699,9 @@ function normalizeParsedItem(
     noteTitle: raw?.noteTitle || undefined,
     noteContent: raw?.noteContent || undefined,
     noteCategory: raw?.noteCategory || undefined,
+    iouPerson: typeof raw?.iouPerson === "string" && raw.iouPerson.trim() ? raw.iouPerson.trim() : null,
+    iouDirection: raw?.iouDirection === "I_OWE" ? "I_OWE" : "OWED_TO_ME",
+    goalName: typeof raw?.goalName === "string" && raw.goalName.trim() ? raw.goalName.trim() : null,
     isMissingDetails: Boolean(raw?.isMissingDetails),
     missingFields: Array.isArray(raw?.missingFields) ? raw.missingFields : [],
     replyMessage:
@@ -682,6 +710,10 @@ function normalizeParsedItem(
         ? `📋 已添加待办：${raw?.todoTitle || fallbackDesc}`
         : intent === "NOTE"
         ? `📝 已保存便签：${raw?.noteTitle || fallbackDesc}`
+        : intent === "IOU"
+        ? `🤝 已记录借还：${raw?.iouPerson || fallbackDesc}`
+        : intent === "GOAL_CONTRIBUTE"
+        ? `🎯 已更新存钱罐：${raw?.goalName || fallbackDesc}`
         : `✅ 已记录 ${raw?.description || fallbackDesc}`),
   };
 }

@@ -32,16 +32,17 @@ const OFFLINE_HTML = `<!DOCTYPE html>
     }
     h1 { font-size: 18px; margin: 0 0 8px; }
     p { font-size: 13px; color: #94a3b8; margin: 0 0 20px; line-height: 1.5; }
-    button {
+    a.retry {
+      display: block;
       width: 100%;
       padding: 12px 16px;
-      border: 0;
       border-radius: 12px;
       background: #2563eb;
       color: #fff;
       font-size: 14px;
       font-weight: 600;
-      cursor: pointer;
+      text-decoration: none;
+      box-sizing: border-box;
     }
   </style>
 </head>
@@ -49,7 +50,7 @@ const OFFLINE_HTML = `<!DOCTYPE html>
   <div class="card">
     <h1>IV4N6Hub</h1>
     <p>Network connection is currently offline. Reconnect to access your live ledger.</p>
-    <button onclick="location.reload()">Retry</button>
+    <a class="retry" href="/finance">Retry</a>
   </div>
 </body>
 </html>`;

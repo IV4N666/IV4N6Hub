@@ -67,7 +67,9 @@ export async function GET(request: NextRequest) {
     const { end: yearEnd } = getMytYearRange(maxYear);
     const reqMonthRange = getMytMonthRange(month);
 
-    const [rawTransactions, budgets, activeAccounts, upcomingBills] = await Promise.all([
+    const next30dCutoff = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
+    const [rawTransactions, budgets, activeAccounts, upcomingBills, bills30d] = await Promise.all([
       db.transaction.findMany({
         where: { date: { gte: yearStart, lte: yearEnd } },
         select: {
@@ -95,6 +97,16 @@ export async function GET(request: NextRequest) {
           },
         },
         select: { amount: true, currency: true },
+      }),
+      db.recurringBill.findMany({
+        where: {
+          isActive: true,
+          nextDueDate: { lte: next30dCutoff },
+        },
+        include: {
+          account: { select: { id: true, name: true, balance: true, currency: true, isArchived: true } },
+        },
+        orderBy: { nextDueDate: "asc" },
       }),
     ]);
 
@@ -150,6 +162,50 @@ export async function GET(request: NextRequest) {
       curMonth
     );
 
+    // Build 30-day cashflow forecast with per-account cumulative coverage check
+    const cumulativeByAccount = new Map<string, number>();
+    const nowMs = Date.now();
+    let upcomingBills30dTotal = 0;
+    const upcomingBills30d = bills30d
+      .filter((b) => !b.account?.isArchived)
+      .map((b) => {
+        const amt = toMoneyNumber(b.amount);
+        const billCurrency = b.currency || b.account?.currency || defaultCurrency;
+        const convertedAmt = convertCurrency(amt, billCurrency, defaultCurrency, fxTable.rates);
+        if (b.type === "EXPENSE") upcomingBills30dTotal += convertedAmt;
+
+        let insufficientBalance = false;
+        let shortfall = 0;
+        const accBal = b.account ? toMoneyNumber(b.account.balance) : null;
+        if (b.type === "EXPENSE" && b.account && accBal !== null) {
+          const prevDue = cumulativeByAccount.get(b.account.id) || 0;
+          const nextCum = roundMoney(prevDue + amt);
+          cumulativeByAccount.set(b.account.id, nextCum);
+          if (accBal < nextCum) {
+            insufficientBalance = true;
+            shortfall = roundMoney(nextCum - accBal);
+          }
+        }
+
+        const daysUntilDue = Math.ceil((b.nextDueDate.getTime() - nowMs) / (1000 * 60 * 60 * 24));
+        return {
+          id: b.id,
+          name: b.name,
+          amount: amt,
+          currency: billCurrency,
+          type: b.type as "EXPENSE" | "INCOME",
+          category: b.category,
+          nextDueDate: b.nextDueDate.toISOString(),
+          daysUntilDue,
+          autoExecute: b.autoExecute,
+          accountId: b.accountId,
+          accountName: b.account?.name || null,
+          accountBalance: accBal,
+          insufficientBalance,
+          shortfall,
+        };
+      });
+
     return NextResponse.json({
       success: true,
       monthly,
@@ -157,6 +213,8 @@ export async function GET(request: NextRequest) {
       budgets: serializedBudgets,
       safeToSpend,
       netWorthHistory,
+      upcomingBills30d,
+      upcomingBills30dTotal: roundMoney(upcomingBills30dTotal),
       fxInfo: {
         baseCurrency: defaultCurrency,
         isMultiCurrency,

@@ -138,6 +138,8 @@ export type SmartIntentType =
   | "TRANSFER"
   | "TODO"
   | "NOTE"
+  | "IOU"
+  | "GOAL_CONTRIBUTE"
   | "CLARIFICATION"
   | "CANCEL"
   | "UPDATE_TRANSACTION"
@@ -152,6 +154,7 @@ export interface AIParsedExpense {
   currency: string;
   date?: string;
   tags?: string | null;
+  taxCategory?: string | null;
   confidence: number;
   accountId?: string | null;
   accountName?: string | null;
@@ -166,6 +169,9 @@ export interface AIParsedExpense {
   noteTitle?: string;
   noteContent?: string;
   noteCategory?: string;
+  iouPerson?: string | null;
+  iouDirection?: "OWED_TO_ME" | "I_OWE";
+  goalName?: string | null;
   cancelTarget?: "TRANSACTION" | "TODO" | "NOTE" | "LAST";
   isMissingDetails?: boolean;
   missingFields?: string[];

@@ -406,6 +406,12 @@ flowchart TD
 - [x] **存钱罐目标（Savings Goals）+ 马来西亚 LHDN 报税减免追踪**：新增 `SavingsGoal` 表（`/accounts`「Savings Goals」分页支持目标进度条与快捷加减）与 `Transaction.taxCategory`（支持 YA 年度法定额度进度条、筛选与一键导出 LHDN 报税 CSV）。
 - [x] **多币种汇率自动折算**：新增 `lib/fx.ts`（12 小时服务端缓存实时汇率 + 离线基准兜底），在 `/api/finance/accounts` 与 `/api/finance/stats` 自动按主币种折算多币种净资产与收支汇总。
 
+### Phase 4：AI 原生深度联动 & 现金流预测打磨
+- [x] **AI 语音/文字原生支持 IOU、存钱罐与 LHDN 报税自动打标**：`lib/gemini.ts` 与 `/api/ai/parse` 支持单句或多笔混说 AA 垫付（`IOU`）、存钱罐存入（`GOAL_CONTRIBUTE`）及 8 大 LHDN 减免项自动打标，并在 `AiChat.tsx` 展示对应卡片与删除/微调操作。
+- [x] **「改一次记一辈子」1-Tap 商户自学习**：`AiChat.tsx` 与 `app/transactions/page.tsx` 行内编辑面板均新增「记住此商户规则」勾选框，保存时同步写入 `MerchantRule`。
+- [x] **未来 30 天账单现金流预测与余额不足预警**：`/api/finance/stats` 按账户累计比对未来 30 天待扣账单与当前余额，在 `/finance` 通过 `UpcomingBillsStrip` 展示倒计时、差额预警与一键 `Pay` 扣款。
+- [x] **细节体验打磨**：`public/sw.js` 离线页移除内联 `onclick` 保持 CSP 洁净；首页 `RecentTransactions` 支持 LHDN 标签显示并点击直达 `/transactions?q=...` 筛选编辑。
+
 ---
 
 *本文档由 IV4N6Hub 全量多 Agent 代码审计与产品调研生成，后续每次完成任意 Phase 后建议同步勾选进度条并更新基线 Commit。*

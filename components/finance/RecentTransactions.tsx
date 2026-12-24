@@ -67,8 +67,9 @@ export const RecentTransactions: React.FC<RecentTransactionsProps> = ({
             const isTransfer = tx.type === "TRANSFER";
 
             return (
-              <div
+              <Link
                 key={tx.id}
+                href={`/transactions${tx.description ? `?q=${encodeURIComponent(tx.description)}` : ""}`}
                 className="flex items-center justify-between gap-2.5 sm:gap-3 py-3 sm:py-3.5 transition-colors hover:bg-slate-800/30 px-1.5 sm:px-2 rounded-xl min-w-0"
               >
                 <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 overflow-hidden">
@@ -98,6 +99,11 @@ export const RecentTransactions: React.FC<RecentTransactionsProps> = ({
                       {tx.subCategory && (
                         <span className="hidden sm:inline-flex rounded-md bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300 shrink-0">
                           {tx.subCategory}
+                        </span>
+                      )}
+                      {tx.taxCategory && (
+                        <span className="hidden sm:inline-flex rounded-md bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 shrink-0">
+                          LHDN
                         </span>
                       )}
                     </div>
@@ -155,7 +161,7 @@ export const RecentTransactions: React.FC<RecentTransactionsProps> = ({
                     </div>
                   )}
                 </div>
-              </div>
+              </Link>
             );
           })}
         </div>

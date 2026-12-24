@@ -40,8 +40,8 @@ function TransactionsLedgerInner() {
   const [totalCount, setTotalCount] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [accounts, setAccounts] = useState<Account[]>([]);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState(searchParams.get("q") || "");
+  const [debouncedQuery, setDebouncedQuery] = useState((searchParams.get("q") || "").trim());
   const [monthFilter, setMonthFilter] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
   const [typeFilter, setTypeFilter] = useState("ALL");
@@ -67,6 +67,7 @@ function TransactionsLedgerInner() {
   const [editDate, setEditDate] = useState("");
   const [editAccountId, setEditAccountId] = useState("");
   const [editToAccountId, setEditToAccountId] = useState("");
+  const [editSaveAsRule, setEditSaveAsRule] = useState(false);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
@@ -85,6 +86,11 @@ function TransactionsLedgerInner() {
   useEffect(() => {
     const paramAcc = searchParams.get("accountId");
     if (paramAcc) setAccountFilter(paramAcc);
+    const paramQ = searchParams.get("q");
+    if (paramQ !== null) {
+      setSearchQuery(paramQ);
+      setDebouncedQuery(paramQ.trim());
+    }
   }, [searchParams]);
 
   useEffect(() => {
@@ -201,6 +207,7 @@ function TransactionsLedgerInner() {
     setEditDate(format(new Date(tx.date), "yyyy-MM-dd"));
     setEditAccountId(tx.accountId || "");
     setEditToAccountId(tx.toAccountId || "");
+    setEditSaveAsRule(false);
   };
 
   const handleSaveEdit = async () => {
@@ -237,7 +244,23 @@ function TransactionsLedgerInner() {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) throw new Error(data?.error || "Failed to update transaction");
+
+      // Optional 1-tap auto-learning: remember this merchant keyword -> category / account / LHDN tag
+      if (editSaveAsRule && editType !== "TRANSFER" && editDesc.trim().length >= 2) {
+        await fetch("/api/finance/rules", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            keyword: editDesc.trim(),
+            category: editCategory,
+            accountId: editAccountId || null,
+            taxCategory: editType === "EXPENSE" ? editTaxCategory || null : null,
+          }),
+        }).catch(() => {});
+      }
+
       setEditingTx(null);
+      setEditSaveAsRule(false);
       await fetchTransactions(false);
       emitAppRefresh();
     } catch (err: any) {
@@ -691,23 +714,41 @@ function TransactionsLedgerInner() {
                         </select>
                       )}
                     </div>
-                    <div className="flex justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setEditingTx(null)}
-                        className="rounded-lg bg-slate-800 px-3 py-1.5 text-slate-300 hover:text-white"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isSavingEdit}
-                        onClick={handleSaveEdit}
-                        className="flex items-center gap-1 rounded-lg bg-blue-600 hover:bg-blue-500 px-3.5 py-1.5 font-semibold text-white disabled:opacity-50"
-                      >
-                        <Check className="h-3.5 w-3.5" />
-                        <span>{isSavingEdit ? "Saving..." : "Save"}</span>
-                      </button>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+                      {editType !== "TRANSFER" && editDesc.trim().length >= 2 ? (
+                        <label className="inline-flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={editSaveAsRule}
+                            onChange={(e) => setEditSaveAsRule(e.target.checked)}
+                            className="rounded border-slate-600 bg-slate-900 text-blue-500"
+                          />
+                          <span>
+                            Remember rule for{" "}
+                            <strong className="text-blue-300">&ldquo;{editDesc.trim().slice(0, 24)}&rdquo;</strong>
+                          </span>
+                        </label>
+                      ) : (
+                        <div />
+                      )}
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingTx(null)}
+                          className="rounded-lg bg-slate-800 px-3 py-1.5 text-slate-300 hover:text-white"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSavingEdit}
+                          onClick={handleSaveEdit}
+                          className="flex items-center gap-1 rounded-lg bg-blue-600 hover:bg-blue-500 px-3.5 py-1.5 font-semibold text-white disabled:opacity-50"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          <span>{isSavingEdit ? "Saving..." : "Save"}</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );

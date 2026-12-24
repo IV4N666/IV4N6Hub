@@ -6,6 +6,8 @@ import {
   updateLedgerTransaction,
   deleteLedgerTransaction,
   toMoneyNumber,
+  serializeGoal,
+  serializeIou,
   matchMerchantRule,
   MerchantRuleLike,
   LedgerValidationError,
@@ -199,6 +201,93 @@ async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteCo
     };
   }
 
+  // 4b. IOU / SPLIT BILL
+  if (parsedResult.intent === "IOU") {
+    const personName = parsedResult.iouPerson || parsedResult.description || "Friend";
+    const amt = roundMoney(Math.abs(parsedResult.amount || 0));
+    if (amt <= 0) {
+      return {
+        intent: "CLARIFICATION",
+        parsed: { ...parsedResult, isMissingDetails: true },
+        message: `识别到与 ${personName} 的借还/AA，但缺少具体金额，请补充金额。`,
+      };
+    }
+    const direction = parsedResult.iouDirection === "I_OWE" ? "I_OWE" : "OWED_TO_ME";
+    let savedIou = null;
+    if (autoSave) {
+      const created = await db.iouRecord.create({
+        data: {
+          personName,
+          direction,
+          amount: amt,
+          paidAmount: 0,
+          currency: parsedResult.currency || defaultCurrency,
+          description: parsedResult.description || null,
+          status: "OPEN",
+        },
+      });
+      savedIou = serializeIou(created);
+    }
+    const dirLabel = direction === "I_OWE" ? `我欠 ${personName}` : `${personName} 欠我`;
+    return {
+      intent: "IOU",
+      iou: savedIou,
+      parsed: parsedResult,
+      message: `🤝 已记录借还（${dirLabel}）：${parsedResult.currency || defaultCurrency} ${amt.toFixed(2)}${
+        parsedResult.description ? ` · ${parsedResult.description}` : ""
+      }`,
+    };
+  }
+
+  // 4c. SAVINGS GOAL CONTRIBUTION
+  if (parsedResult.intent === "GOAL_CONTRIBUTE") {
+    const goalQuery = (parsedResult.goalName || parsedResult.description || "").trim();
+    const amt = roundMoney(Math.abs(parsedResult.amount || 0));
+    if (!goalQuery || amt <= 0) {
+      return {
+        intent: "CLARIFICATION",
+        parsed: { ...parsedResult, isMissingDetails: true },
+        message: "请说明要存入哪个存钱罐目标以及具体金额。",
+      };
+    }
+    const goals = await db.savingsGoal.findMany({ orderBy: { createdAt: "desc" } });
+    const qLower = goalQuery.toLowerCase();
+    const matched = goals.find(
+      (g) =>
+        g.name.toLowerCase().includes(qLower) || qLower.includes(g.name.toLowerCase())
+    );
+    if (!matched) {
+      const names = goals.map((g) => `「${g.name}」`).join("、");
+      return {
+        intent: "CLARIFICATION",
+        parsed: { ...parsedResult, isMissingDetails: true },
+        message: names
+          ? `未找到名为“${goalQuery}”的存钱罐，当前已有目标：${names}。请先在账户页新建或指定已有目标名称。`
+          : `尚未创建名为“${goalQuery}”的存钱罐，请先前往「账户与资产 → Savings Goals」创建目标。`,
+      };
+    }
+    let updatedGoal = serializeGoal(matched);
+    if (autoSave) {
+      const nextCurrent = roundMoney(toMoneyNumber(matched.currentAmount) + amt);
+      const target = toMoneyNumber(matched.targetAmount);
+      const saved = await db.savingsGoal.update({
+        where: { id: matched.id },
+        data: { currentAmount: nextCurrent, isCompleted: nextCurrent >= target },
+      });
+      updatedGoal = serializeGoal(saved);
+    }
+    const pct =
+      updatedGoal.targetAmount > 0
+        ? Math.min(100, (updatedGoal.currentAmount / updatedGoal.targetAmount) * 100).toFixed(0)
+        : "0";
+    return {
+      intent: "GOAL_CONTRIBUTE",
+      goal: updatedGoal,
+      parsed: { ...parsedResult, goalName: updatedGoal.name },
+      message: `🎯 存钱罐「${updatedGoal.name}」+${updatedGoal.currency} ${amt.toFixed(2)}（当前进度 ${updatedGoal.currency} ${updatedGoal.currentAmount.toFixed(2)} / ${updatedGoal.targetAmount.toFixed(2)} · ${pct}%）`,
+    };
+  }
+
   // 5. CLARIFICATION / MISSING AMOUNT
   const isUpdateIntent = parsedResult.intent === "UPDATE_TRANSACTION" || Boolean(parsedResult.isUpdate);
   if (
@@ -281,13 +370,14 @@ async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteCo
     }
   }
 
-  // 7. CREATE NEW TRANSACTION (Atomic via lib/ledger.ts + personal Merchant Rules)
+  // 7. CREATE NEW TRANSACTION (Atomic via lib/ledger.ts + personal Merchant Rules + LHDN auto-tag)
   let savedTransaction = null;
   let effectiveCategory = parsedResult.category;
   let effectiveSubCategory = parsedResult.subCategory || null;
   let effectiveAccountId = parsedResult.accountId || null;
   let effectiveAccountName = parsedResult.accountName || null;
-  let effectiveTaxCategory: string | null = null;
+  let effectiveTaxCategory: string | null =
+    parsedResult.type === "EXPENSE" ? parsedResult.taxCategory || null : null;
 
   if (parsedResult.type !== "TRANSFER" && rules.length > 0) {
     const matched = matchMerchantRule(
@@ -339,6 +429,7 @@ async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteCo
     ...parsedResult,
     category: effectiveCategory,
     subCategory: effectiveSubCategory,
+    taxCategory: effectiveTaxCategory,
     accountId: effectiveAccountId,
     accountName: effectiveAccountName,
   };

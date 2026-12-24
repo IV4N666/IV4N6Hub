@@ -24,7 +24,7 @@ import {
   Check,
 } from "lucide-react";
 import { formatCurrency, getCategoryMeta, CATEGORY_DEFINITIONS } from "@/lib/category-meta";
-import { emitAppRefresh } from "@/lib/constants";
+import { emitAppRefresh, LHDN_TAX_CATEGORIES } from "@/lib/constants";
 import { ReconciliationCard, ReconciliationReportData } from "@/components/ai/ReconciliationCard";
 
 const CHAT_STORAGE_KEY = "iv4n6hub_ai_chat_v1";
@@ -104,6 +104,8 @@ type MessageStatus =
   | "UPDATED"
   | "TODO_SAVED"
   | "NOTE_SAVED"
+  | "IOU_SAVED"
+  | "GOAL_SAVED"
   | "CLARIFICATION"
   | "NO_AMOUNT"
   | "CANCELLED"
@@ -119,6 +121,7 @@ interface BatchResultItem {
   transactionId?: string;
   todoId?: string;
   noteId?: string;
+  iouId?: string;
   cancelled?: boolean;
   parsed?: {
     amount: number;
@@ -126,6 +129,7 @@ interface BatchResultItem {
     description: string;
     currency: string;
     type: string;
+    taxCategory?: string | null;
     accountId?: string | null;
     toAccountId?: string | null;
     accountName?: string | null;
@@ -134,6 +138,9 @@ interface BatchResultItem {
     todoDueDate?: string | null;
     noteTitle?: string;
     noteContent?: string;
+    iouPerson?: string | null;
+    iouDirection?: string;
+    goalName?: string | null;
   };
 }
 
@@ -147,6 +154,7 @@ interface ChatMessage {
   transactionId?: string;
   todoId?: string;
   noteId?: string;
+  iouId?: string;
   parsedData?: {
     amount: number;
     category: string;
@@ -154,6 +162,7 @@ interface ChatMessage {
     currency: string;
     type: string;
     tags?: string;
+    taxCategory?: string | null;
     accountId?: string | null;
     toAccountId?: string | null;
     accountName?: string | null;
@@ -163,6 +172,9 @@ interface ChatMessage {
     todoPriority?: string;
     noteTitle?: string;
     noteContent?: string;
+    iouPerson?: string | null;
+    iouDirection?: string;
+    goalName?: string | null;
   };
   batchResults?: BatchResultItem[];
   reconciliationData?: ReconciliationReportData;
@@ -172,10 +184,10 @@ interface ChatMessage {
 
 const QUICK_PROMPTS = [
   { label: "一句话多笔处理", text: "早餐吃面12块现金，刚才用Maybank打油50，顺便提醒我明天交电费" },
+  { label: "AA垫付 / 借还", text: "刚才帮Alex垫付了聚餐120" },
+  { label: "报税消费打标", text: "买了一本专业书85块用TNG，算LHDN Lifestyle" },
   { label: "本月支出统计", text: "我这个月总共花了多少钱？各分类明细是什么？" },
-  { label: "查账户余额", text: "目前我各个账户的余额还有多少？" },
   { label: "账户互转", text: "从 Maybank 转 200 到 Touch 'n Go" },
-  { label: "记备忘", text: "记一下：门禁密码是8842" },
   { label: "撤销上一笔", text: "撤销刚刚那笔支出" },
 ];
 
@@ -210,8 +222,10 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
     amount: string;
     category: string;
     description: string;
+    taxCategory: string;
     accountId: string;
     toAccountId: string;
+    saveAsRule: boolean;
     saving: boolean;
     error: string;
   } | null>(null);
@@ -368,9 +382,11 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
         transactionId: r.transaction?.id,
         todoId: r.todo?.id,
         noteId: r.note?.id,
+        iouId: r.iou?.id,
         parsed: r.parsed
           ? {
               ...r.parsed,
+              taxCategory: r.transaction?.taxCategory ?? r.parsed.taxCategory ?? null,
               accountId: r.transaction?.accountId ?? r.parsed.accountId ?? null,
               toAccountId: r.transaction?.toAccountId ?? r.parsed.toAccountId ?? null,
             }
@@ -414,6 +430,7 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
           currency: p.currency || currency,
           type: p.type || "EXPENSE",
           tags: p.tags,
+          taxCategory: data.transaction?.taxCategory ?? p.taxCategory ?? null,
           accountId: data.transaction?.accountId ?? p.accountId ?? null,
           toAccountId: data.transaction?.toAccountId ?? p.toAccountId ?? null,
           accountName: p.accountName,
@@ -457,6 +474,38 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
         status: "NOTE_SAVED",
       });
       notifyRefresh();
+    } else if (intent === "IOU") {
+      appendBot({
+        text: data.message || `已记录借还：${p.iouPerson || p.description}`,
+        iouId: data.iou?.id,
+        transcript: p.transcript,
+        parsedData: {
+          amount: p.amount,
+          category: "IOU",
+          description: p.description,
+          currency: p.currency || currency,
+          type: "IOU",
+          iouPerson: p.iouPerson,
+          iouDirection: p.iouDirection,
+        },
+        status: "IOU_SAVED",
+      });
+      notifyRefresh();
+    } else if (intent === "GOAL_CONTRIBUTE") {
+      appendBot({
+        text: data.message || `已更新存钱罐：${p.goalName || p.description}`,
+        transcript: p.transcript,
+        parsedData: {
+          amount: p.amount,
+          category: "Savings Goal",
+          description: p.description,
+          currency: p.currency || currency,
+          type: "GOAL",
+          goalName: p.goalName,
+        },
+        status: "GOAL_SAVED",
+      });
+      notifyRefresh();
     } else if (intent === "CLARIFICATION" || p.isMissingDetails) {
       appendBot({
         text: data.message || "请问具体金额和支付账户是什么？",
@@ -476,6 +525,7 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
           currency: p.currency || currency,
           type: p.type,
           tags: p.tags,
+          taxCategory: data.transaction?.taxCategory ?? p.taxCategory ?? null,
           accountId: data.transaction?.accountId ?? p.accountId ?? null,
           toAccountId: data.transaction?.toAccountId ?? p.toAccountId ?? null,
           accountName: p.accountName,
@@ -930,6 +980,7 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
     amount: number;
     category: string;
     description: string;
+    taxCategory?: string | null;
     accountId?: string | null;
     toAccountId?: string | null;
     accountName?: string | null;
@@ -952,8 +1003,10 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
       amount: String(params.amount),
       category: params.category || "Other",
       description: params.description || "",
+      taxCategory: params.taxCategory || "",
       accountId: resolvedAccountId,
       toAccountId: resolvedToAccountId,
+      saveAsRule: false,
       saving: false,
       error: "",
     });
@@ -985,6 +1038,7 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
           type: editingTx.type,
           category: editingTx.type === "TRANSFER" ? "Transfer" : editingTx.category,
           description: editingTx.description.trim() || editingTx.category,
+          taxCategory: editingTx.type === "EXPENSE" ? editingTx.taxCategory || null : null,
           accountId: editingTx.accountId || null,
           toAccountId: editingTx.type === "TRANSFER" ? editingTx.toAccountId || null : null,
         }),
@@ -1003,6 +1057,20 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
           : null;
       const finalCategory = editingTx.type === "TRANSFER" ? "Transfer" : editingTx.category;
       const finalDesc = editingTx.description.trim() || finalCategory;
+      const finalTax = editingTx.type === "EXPENSE" ? editingTx.taxCategory || null : null;
+
+      if (editingTx.saveAsRule && editingTx.type !== "TRANSFER" && finalDesc.length >= 2) {
+        await fetch("/api/finance/rules", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            keyword: finalDesc,
+            category: finalCategory,
+            accountId: editingTx.accountId || null,
+            taxCategory: finalTax,
+          }),
+        }).catch(() => {});
+      }
 
       setMessages((prev) =>
         prev.map((m) => {
@@ -1019,6 +1087,7 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                         amount: numAmt,
                         category: finalCategory,
                         description: finalDesc,
+                        taxCategory: finalTax,
                         accountId: editingTx.accountId || null,
                         toAccountId: editingTx.type === "TRANSFER" ? editingTx.toAccountId || null : null,
                         accountName: accName,
@@ -1038,6 +1107,7 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                 amount: numAmt,
                 category: finalCategory,
                 description: finalDesc,
+                taxCategory: finalTax,
                 accountId: editingTx.accountId || null,
                 toAccountId: editingTx.type === "TRANSFER" ? editingTx.toAccountId || null : null,
                 accountName: accName,
@@ -1061,7 +1131,7 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
     msgId: string,
     item: BatchResultItem
   ) => {
-    const targetId = item.transactionId || item.todoId || item.noteId;
+    const targetId = item.transactionId || item.todoId || item.noteId || item.iouId;
     if (!targetId || cancellingId) return;
     const key = `${msgId}:${item.id}`;
     setCancellingId(key);
@@ -1070,6 +1140,8 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
         ? `/api/finance/transactions?id=${targetId}`
         : item.todoId
         ? `/api/todos?id=${targetId}`
+        : item.iouId
+        ? `/api/finance/iou?id=${targetId}`
         : `/api/notes?id=${targetId}`;
       const res = await fetch(endpoint, { method: "DELETE" });
       if (res.ok) {
@@ -1100,7 +1172,11 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
   };
 
   // --- Undo / Delete saved item ---
-  const handleUndoItem = async (msgId: string, kind: "TRANSACTION" | "TODO" | "NOTE", targetId?: string) => {
+  const handleUndoItem = async (
+    msgId: string,
+    kind: "TRANSACTION" | "TODO" | "NOTE" | "IOU",
+    targetId?: string
+  ) => {
     if (!targetId || cancellingId) return;
     setCancellingId(msgId);
     try {
@@ -1109,6 +1185,8 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
           ? `/api/finance/transactions?id=${targetId}`
           : kind === "TODO"
           ? `/api/todos?id=${targetId}`
+          : kind === "IOU"
+          ? `/api/finance/iou?id=${targetId}`
           : `/api/notes?id=${targetId}`;
       const res = await fetch(endpoint, { method: "DELETE" });
       if (res.ok) {
@@ -1123,6 +1201,8 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                       ? "已撤销该笔交易并退回余额"
                       : kind === "TODO"
                       ? "已删除该待办任务"
+                      : kind === "IOU"
+                      ? "已删除该条借还记录"
                       : "已删除该便签",
                 }
               : m
@@ -1366,6 +1446,14 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                             <span className="text-cyan-300 font-medium">{msg.parsedData.tags}</span>
                           </div>
                         )}
+                        {msg.parsedData.taxCategory && (
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
+                            <span className="text-slate-400">LHDN 减免</span>
+                            <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                              {msg.parsedData.taxCategory}
+                            </span>
+                          </div>
+                        )}
                         <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
                           <span className="text-slate-400">账户</span>
                           <span
@@ -1456,6 +1544,37 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                               </div>
                             )}
                           </div>
+                          {editingTx.type === "EXPENSE" && (
+                            <div>
+                              <label className="block text-[10px] text-slate-400 mb-1">LHDN 报税减免（可选）</label>
+                              <select
+                                value={editingTx.taxCategory}
+                                onChange={(e) => setEditingTx((s) => (s ? { ...s, taxCategory: e.target.value } : null))}
+                                className="w-full rounded-lg border border-slate-700 bg-[#111827] px-2.5 py-1.5 text-xs text-white"
+                              >
+                                <option value="">不打标</option>
+                                {LHDN_TAX_CATEGORIES.map((tc) => (
+                                  <option key={tc.code} value={tc.code}>
+                                    {tc.code} — {tc.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                          {editingTx.type !== "TRANSFER" && editingTx.description.trim().length >= 2 && (
+                            <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none pt-0.5">
+                              <input
+                                type="checkbox"
+                                checked={editingTx.saveAsRule}
+                                onChange={(e) =>
+                                  setEditingTx((s) => (s ? { ...s, saveAsRule: e.target.checked } : null))
+                                }
+                              />
+                              <span>
+                                记住此商户规则（下次自动归类「{editingTx.description.trim().slice(0, 18)}」）
+                              </span>
+                            </label>
+                          )}
                           {editingTx.error && (
                             <p className="text-[10px] text-rose-400">{editingTx.error}</p>
                           )}
@@ -1497,6 +1616,7 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                                     amount: msg.parsedData?.amount || 0,
                                     category: msg.parsedData?.category || "Other",
                                     description: msg.parsedData?.description || "",
+                                    taxCategory: msg.parsedData?.taxCategory,
                                     accountId: msg.parsedData?.accountId,
                                     toAccountId: msg.parsedData?.toAccountId,
                                     accountName: msg.parsedData?.accountName,
@@ -1521,6 +1641,37 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                           )}
                         </div>
                       )}
+                    </div>
+                  )}
+
+                  {/* Bot: IOU or Savings Goal Saved */}
+                  {!isUser && (msg.status === "IOU_SAVED" || msg.status === "GOAL_SAVED") && (
+                    <div className="space-y-2">
+                      <div className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300 border border-emerald-500/30">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>{msg.status === "IOU_SAVED" ? "已记录 AA / 借还" : "已更新存钱罐"}</span>
+                      </div>
+                      <p className="text-xs text-slate-200 leading-relaxed">{msg.text}</p>
+                      {msg.transcript && (
+                        <p className="text-[11px] text-slate-400 italic">语音识别：“{msg.transcript}”</p>
+                      )}
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
+                        <Link href="/accounts" className="text-[11px] font-semibold text-emerald-400 hover:underline flex items-center gap-1">
+                          <span>前往账户 / 存钱罐 / IOU</span>
+                          <ArrowUpRight className="h-3 w-3" />
+                        </Link>
+                        {msg.status === "IOU_SAVED" && msg.iouId && (
+                          <button
+                            type="button"
+                            onClick={() => handleUndoItem(msg.id, "IOU", msg.iouId)}
+                            disabled={cancellingId === msg.id}
+                            className="flex items-center gap-1 rounded-md bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 px-2 py-0.5 text-[10px] font-semibold text-rose-300"
+                          >
+                            <Trash2 className="h-2.5 w-2.5" />
+                            <span>删除</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
 
@@ -1641,19 +1792,34 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
 
                       <div className="space-y-2">
                         {msg.batchResults.map((item) => {
-                          const isTx = Boolean(item.transactionId) || (item.parsed?.amount ?? 0) > 0;
                           const isTodo = item.intent === "TODO";
                           const isNote = item.intent === "NOTE";
+                          const isIou = item.intent === "IOU";
+                          const isGoal = item.intent === "GOAL_CONTRIBUTE";
                           const isQuery = item.intent === "DATA_QUERY";
                           const isClarify = item.intent === "CLARIFICATION";
                           const isCancel = item.intent === "CANCEL";
+                          const isTx =
+                            !isTodo &&
+                            !isNote &&
+                            !isIou &&
+                            !isGoal &&
+                            !isQuery &&
+                            !isClarify &&
+                            !isCancel &&
+                            (Boolean(item.transactionId) || (item.parsed?.amount ?? 0) > 0);
                           const undoKey = `${msg.id}:${item.id}`;
-                          const canUndo = Boolean(item.transactionId || item.todoId || item.noteId) && !item.cancelled;
+                          const canUndo =
+                            Boolean(item.transactionId || item.todoId || item.noteId || item.iouId) && !item.cancelled;
 
                           const badge = isTodo
                             ? { text: "待办", cls: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30" }
                             : isNote
                             ? { text: "便签", cls: "bg-sky-500/15 text-sky-300 border-sky-500/30" }
+                            : isIou
+                            ? { text: "借还", cls: "bg-purple-500/15 text-purple-300 border-purple-500/30" }
+                            : isGoal
+                            ? { text: "存钱罐", cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" }
                             : isQuery
                             ? { text: "查询", cls: "bg-blue-500/15 text-blue-300 border-blue-500/30" }
                             : isClarify
@@ -1683,6 +1849,8 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                                       ? item.parsed?.todoTitle || item.message
                                       : isNote
                                       ? item.parsed?.noteTitle || item.message
+                                      : isIou || isGoal
+                                      ? item.message
                                       : isTx
                                       ? item.parsed?.description || item.message
                                       : item.parsed?.description || item.message}
@@ -1720,6 +1888,7 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                                               amount: item.parsed?.amount || 0,
                                               category: item.parsed?.category || "Other",
                                               description: item.parsed?.description || "",
+                                              taxCategory: item.parsed?.taxCategory,
                                               accountId: item.parsed?.accountId,
                                               toAccountId: item.parsed?.toAccountId,
                                               accountName: item.parsed?.accountName,
@@ -1812,6 +1981,26 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                                 </div>
                               )}
 
+                              {(isIou || isGoal) && (
+                                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                                  <Link href="/accounts" className="text-emerald-400 hover:underline">
+                                    查看账户 / 存钱罐 / IOU ↗
+                                  </Link>
+                                  {canUndo && item.iouId && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUndoBatchItem(msg.id, item)}
+                                      disabled={cancellingId === undoKey}
+                                      className="flex items-center gap-0.5 text-[10px] text-rose-400 hover:text-rose-300 shrink-0"
+                                    >
+                                      <Trash2 className="h-2.5 w-2.5" />
+                                      <span>删除</span>
+                                    </button>
+                                  )}
+                                  {item.cancelled && <span className="text-[10px] text-rose-400 shrink-0">已删除</span>}
+                                </div>
+                              )}
+
                               {(isTodo || isNote) && (
                                 <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
                                   <span className="truncate">
@@ -1889,6 +2078,8 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                     msg.status !== "MULTI" &&
                     msg.status !== "TODO_SAVED" &&
                     msg.status !== "NOTE_SAVED" &&
+                    msg.status !== "IOU_SAVED" &&
+                    msg.status !== "GOAL_SAVED" &&
                     msg.status !== "CLARIFICATION" &&
                     msg.status !== "NO_AMOUNT" &&
                     msg.status !== "CANCELLED" &&
