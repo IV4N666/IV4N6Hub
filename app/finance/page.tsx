@@ -24,9 +24,10 @@ import { ExpenseCharts } from "@/components/finance/ExpenseCharts";
 import { CategoryBudgetList } from "@/components/finance/CategoryBudgetList";
 import { RecentTransactions } from "@/components/finance/RecentTransactions";
 import { DashboardTasksAndNotes } from "@/components/finance/DashboardTasksAndNotes";
-import { AddTransactionModal } from "@/components/finance/AddTransactionModal";
 import { AccountBalanceGrid } from "@/components/finance/AccountBalanceGrid";
 import { RecurringBillsModal } from "@/components/finance/RecurringBillsModal";
+import { useApp } from "@/components/providers/AppProvider";
+import { APP_REFRESH_EVENT } from "@/lib/constants";
 import { format, subMonths, addMonths, isValid, parse } from "date-fns";
 
 function DashboardSkeleton() {
@@ -63,9 +64,9 @@ function FinanceDashboardContent() {
   const initialDate =
     parsedParamDate && isValid(parsedParamDate) ? parsedParamDate : new Date();
 
+  const { currency, openAddTransaction } = useApp();
   const [viewMode, setViewMode] = useState<"monthly" | "yearly">(initialView);
   const [currentDate, setCurrentDate] = useState<Date>(initialDate);
-  const [currency, setCurrency] = useState("MYR");
   const [monthlyStats, setMonthlyStats] = useState<MonthlyStats | null>(null);
   const [yearlyStats, setYearlyStats] = useState<YearlyStats | null>(null);
   const [budgets, setBudgets] = useState<CategoryBudget[]>([]);
@@ -79,12 +80,20 @@ function FinanceDashboardContent() {
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
-  // Modals
-  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [modalInitialType, setModalInitialType] = useState<TransactionType>("EXPENSE");
   const [isRecurringModalOpen, setIsRecurringModalOpen] = useState(false);
   const [aiAdvice, setAiAdvice] = useState<string | null>(null);
   const [aiAdviceLoading, setAiAdviceLoading] = useState(false);
+
+  // Sync URL Back/Forward changes
+  useEffect(() => {
+    const v = searchParams.get("view") === "yearly" ? "yearly" : "monthly";
+    setViewMode(v);
+    const m = searchParams.get("month");
+    if (m) {
+      const parsed = parse(m, "yyyy-MM", new Date());
+      if (isValid(parsed)) setCurrentDate(parsed);
+    }
+  }, [searchParams]);
 
   const handleGenerateAiAdvice = async () => {
     setAiAdviceLoading(true);
@@ -98,7 +107,11 @@ function FinanceDashboardContent() {
           autoSave: false,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        setAiAdvice(`生成诊断失败：${data?.error || `HTTP ${res.status}`}`);
+        return;
+      }
       setAiAdvice(data.message || data.parsed?.replyMessage || "已完成财务分析。");
     } catch (e: any) {
       setAiAdvice(`生成诊断失败: ${e.message}`);
@@ -120,14 +133,14 @@ function FinanceDashboardContent() {
     [router, searchParams]
   );
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (signal?: AbortSignal) => {
     try {
       setLoading(true);
       setFetchError(null);
       const [statsRes, txRes, accRes] = await Promise.all([
-        fetch(`/api/finance/stats?month=${currentYearMonth}&year=${currentYear}`),
-        fetch(`/api/finance/transactions?limit=20`),
-        fetch(`/api/finance/accounts`),
+        fetch(`/api/finance/stats?month=${currentYearMonth}&year=${currentYear}`, { signal }),
+        fetch(`/api/finance/transactions?limit=10`, { signal }),
+        fetch(`/api/finance/accounts`, { signal }),
       ]);
 
       const [statsData, txData, accData] = await Promise.all([
@@ -142,9 +155,6 @@ function FinanceDashboardContent() {
         setMonthlyStats(statsData.monthly);
         setYearlyStats(statsData.yearly);
         setBudgets(statsData.budgets || []);
-        if (statsData.config?.defaultCurrency) {
-          setCurrency(statsData.config.defaultCurrency);
-        }
       } else {
         errors.push(statsData.error || "Failed to load financial statistics.");
       }
@@ -157,17 +167,14 @@ function FinanceDashboardContent() {
 
       if (accRes.ok && accData.success) {
         setAccounts(accData.accounts || []);
-        if (accData.summary) {
-          setAccountSummary(accData.summary);
-        }
+        if (accData.summary) setAccountSummary(accData.summary);
       } else {
         errors.push(accData.error || "Failed to load account balances.");
       }
 
-      if (errors.length > 0) {
-        setFetchError(errors[0]);
-      }
+      if (errors.length > 0) setFetchError(errors[0]);
     } catch (err: any) {
+      if (err?.name === "AbortError") return;
       console.error("Failed to load dashboard data:", err);
       setFetchError(err?.message || "Unable to reach the server. Check your connection and try again.");
     } finally {
@@ -176,19 +183,15 @@ function FinanceDashboardContent() {
   }, [currentYearMonth, currentYear]);
 
   useEffect(() => {
-    fetchData();
+    const ctrl = new AbortController();
+    fetchData(ctrl.signal);
+    return () => ctrl.abort();
   }, [fetchData]);
 
   useEffect(() => {
-    const onGlobalRefresh = () => {
-      fetchData();
-    };
-    window.addEventListener("iv4n6hub:refresh", onGlobalRefresh);
-    window.addEventListener("iv4n6-data-updated", onGlobalRefresh);
-    return () => {
-      window.removeEventListener("iv4n6hub:refresh", onGlobalRefresh);
-      window.removeEventListener("iv4n6-data-updated", onGlobalRefresh);
-    };
+    const onGlobalRefresh = () => fetchData();
+    window.addEventListener(APP_REFRESH_EVENT, onGlobalRefresh);
+    return () => window.removeEventListener(APP_REFRESH_EVENT, onGlobalRefresh);
   }, [fetchData]);
 
   const handleViewChange = (nextView: "monthly" | "yearly") => {
@@ -209,9 +212,9 @@ function FinanceDashboardContent() {
     handleDateChange(new Date(currentDate.getFullYear() + 1, currentDate.getMonth(), 1));
 
   const handleOpenModal = (type: TransactionType = "EXPENSE") => {
-    setModalInitialType(type);
-    setIsAddModalOpen(true);
+    openAddTransaction(type);
   };
+  const isCurrentPeriod = currentYearMonth === format(new Date(), "yyyy-MM");
 
   if (loading && !monthlyStats && !fetchError) {
     return <DashboardSkeleton />;
@@ -236,7 +239,7 @@ function FinanceDashboardContent() {
           </div>
           <button
             type="button"
-            onClick={fetchData}
+            onClick={() => fetchData()}
             className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 px-3.5 py-2 text-xs font-semibold text-white transition-colors shrink-0"
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -334,6 +337,16 @@ function FinanceDashboardContent() {
             >
               <ChevronRight className="h-4 w-4" />
             </button>
+
+            {!isCurrentPeriod && (
+              <button
+                type="button"
+                onClick={() => handleDateChange(new Date())}
+                className="ml-1 rounded-lg bg-slate-800 hover:bg-slate-700 px-2 py-1 text-[11px] font-semibold text-blue-300"
+              >
+                Today
+              </button>
+            )}
           </div>
 
           {/* AI Diagnosis, Subscriptions & Transfer */}
@@ -412,7 +425,7 @@ function FinanceDashboardContent() {
               budgets={budgets}
               monthly={monthlyStats}
               currency={currency}
-              onBudgetUpdated={fetchData}
+              onBudgetUpdated={() => fetchData()}
             />
           )}
 
@@ -428,21 +441,12 @@ function FinanceDashboardContent() {
         </>
       )}
 
-      {/* Modals */}
-      <AddTransactionModal
-        isOpen={isAddModalOpen}
-        onClose={() => setIsAddModalOpen(false)}
-        onSuccess={fetchData}
-        currency={currency}
-        initialType={modalInitialType}
-      />
-
       <RecurringBillsModal
         isOpen={isRecurringModalOpen}
         onClose={() => setIsRecurringModalOpen(false)}
         currency={currency}
         accounts={accounts}
-        onSuccess={fetchData}
+        onSuccess={() => fetchData()}
       />
     </div>
   );

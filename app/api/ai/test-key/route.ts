@@ -1,44 +1,58 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db } from "@/lib/db";
 import { GoogleGenerativeAI } from "@google/generative-ai";
-import { resolveWorkingModel, generateContentWithFallback } from "@/lib/gemini";
+import { db } from "@/lib/db";
+import { generateContentWithFallback } from "@/lib/gemini";
+import { requireAuth } from "@/lib/api-utils";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
+  const denied = await requireAuth(request);
+  if (denied) return denied;
+
   try {
     const body = await request.json().catch(() => ({}));
-    let apiKey = body.apiKey;
+    let apiKey =
+      typeof body?.apiKey === "string" && body.apiKey.trim() && !body.apiKey.includes("...")
+        ? body.apiKey.trim()
+        : undefined;
 
-    if (!apiKey || apiKey.includes("...")) {
-      const appConfig = await db.appConfig.findFirst();
-      apiKey = appConfig?.geminiApiKey || process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      const appConfig = await db.appConfig.findUnique({
+        where: { id: "default" },
+        select: { geminiApiKey: true },
+      });
+      apiKey = appConfig?.geminiApiKey || process.env.GEMINI_API_KEY || undefined;
     }
 
     if (!apiKey) {
       return NextResponse.json(
-        { success: false, error: "No Gemini API Key provided or saved in configuration." },
+        { success: false, error: "No Gemini API Key configured or provided." },
         { status: 400 }
       );
     }
 
     const genAI = new GoogleGenerativeAI(apiKey);
-    const resolvedModel = await resolveWorkingModel(apiKey);
-    const result = await generateContentWithFallback(genAI, apiKey, "Hello! Respond with single word 'OK'.");
-    const responseText = result.response.text().trim();
-    const actualModel = (result as any)?.model || resolvedModel;
+    const result = await generateContentWithFallback(
+      genAI,
+      apiKey,
+      'Reply strictly with "OK".',
+      { maxOutputTokens: 16, timeoutMs: 12000 },
+      { skipUsageRecord: true }
+    );
 
+    const modelName = result.model || "gemini-2.5-flash";
     return NextResponse.json({
       success: true,
-      model: actualModel,
-      message: `Successfully connected to Google Gemini (${actualModel})!`,
-      sample: responseText,
+      model: modelName,
+      message: `Connected successfully via ${modelName}!`,
     });
   } catch (error: any) {
-    console.error("Gemini connection test failed:", error);
+    const msg = error?.message || "Connection test failed";
+    const isAuthErr = /api key|permission|unauthorized|401|403|invalid/i.test(msg);
     return NextResponse.json(
-      { success: false, error: error.message || "Failed to connect to Google Gemini API" },
-      { status: 500 }
+      { success: false, error: isAuthErr ? "Invalid or unauthorized Gemini API key." : msg },
+      { status: isAuthErr ? 400 : 502 }
     );
   }
 }

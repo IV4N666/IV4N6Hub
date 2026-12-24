@@ -7,14 +7,21 @@ import {
   LayoutDashboard,
   MessageSquare,
   Receipt,
-  Grid,
   Settings,
   PlusCircle,
-  Monitor,
   StickyNote,
   Vault,
-  FileText,
 } from "lucide-react";
+import { NAV_ITEMS, NavIconKey } from "@/lib/constants";
+
+const NAV_ICONS: Record<NavIconKey, React.ComponentType<{ className?: string }>> = {
+  LayoutDashboard,
+  MessageSquare,
+  Receipt,
+  Vault,
+  StickyNote,
+  Settings,
+};
 
 interface SidebarProps {
   onOpenAddModal?: () => void;
@@ -23,58 +30,9 @@ interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({ onOpenAddModal }) => {
   const pathname = usePathname();
 
-  const navItems = [
-    {
-      name: "Dashboard",
-      path: "/finance",
-      icon: LayoutDashboard,
-    },
-    {
-      name: "Accounts & Assets",
-      path: "/accounts",
-      icon: Vault,
-    },
-    {
-      name: "Transactions",
-      path: "/transactions",
-      icon: Receipt,
-    },
-    {
-      name: "Notes & Tasks",
-      path: "/notes",
-      icon: StickyNote,
-    },
-    {
-      name: "AI Chat",
-      path: "/ai-chat",
-      icon: MessageSquare,
-    },
-    {
-      name: "File Studio (Word/PDF)",
-      path: "/file-studio",
-      icon: FileText,
-    },
-    {
-      name: "PC & System Monitor",
-      path: "/system-monitor",
-      icon: Monitor,
-    },
-    {
-      name: "Modular Apps",
-      path: "/modules",
-      icon: Grid,
-    },
-    {
-      name: "Settings",
-      path: "/settings",
-      icon: Settings,
-    },
-  ];
-
   return (
-    <aside className="hidden md:flex w-60 flex-col justify-between border-r border-slate-800 bg-[#0b101d] p-4">
+    <aside className="hidden md:flex sticky top-16 h-[calc(100vh-4rem)] w-60 shrink-0 flex-col justify-between border-r border-slate-800 bg-[#0b101d] p-4">
       <div className="space-y-5">
-        {/* Quick Add Button */}
         {onOpenAddModal && (
           <button
             type="button"
@@ -86,15 +44,15 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenAddModal }) => {
           </button>
         )}
 
-        {/* Navigation Section */}
         <nav aria-label="Primary navigation" className="space-y-1">
-          {navItems.map((item) => {
+          {NAV_ITEMS.map((item) => {
             const isActive = pathname === item.path;
-            const Icon = item.icon;
+            const Icon = NAV_ICONS[item.icon];
             return (
               <Link
                 key={item.path}
                 href={item.path}
+                aria-current={isActive ? "page" : undefined}
                 className={`group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${
                   isActive
                     ? "bg-blue-600/15 text-blue-400 border border-blue-500/30 font-semibold"
@@ -103,9 +61,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenAddModal }) => {
               >
                 <Icon
                   className={`h-4 w-4 transition-colors ${
-                    isActive
-                      ? "text-blue-400"
-                      : "text-slate-400 group-hover:text-white"
+                    isActive ? "text-blue-400" : "text-slate-400 group-hover:text-white"
                   }`}
                 />
                 <span>{item.name}</span>
@@ -115,9 +71,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenAddModal }) => {
         </nav>
       </div>
 
-      {/* Footer Info */}
       <div className="border-t border-slate-800 pt-3 text-[11px] text-slate-500">
-        <span>IV4N6Hub v1.0</span>
+        <span>IV4N6Hub v2.0</span>
       </div>
     </aside>
   );

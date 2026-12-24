@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import { Download, Share, PlusSquare, X, Smartphone } from "lucide-react";
 
 interface BeforeInstallPromptEvent extends Event {
@@ -12,6 +13,7 @@ const DISMISS_KEY = "iv4n6hub_pwa_banner_dismissed_at";
 const DISMISS_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 export const PwaSetup: React.FC = () => {
+  const pathname = usePathname();
   const [isStandalone, setIsStandalone] = useState(true); // avoid flash before hydration
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [platform, setPlatform] = useState<"ios" | "android" | "other">("other");
@@ -48,7 +50,10 @@ export const PwaSetup: React.FC = () => {
       setPlatform("android");
     }
 
-    const dismissedAt = Number(localStorage.getItem(DISMISS_KEY) || "0");
+    let dismissedAt = 0;
+    try {
+      dismissedAt = Number(localStorage.getItem(DISMISS_KEY) || "0");
+    } catch {}
     const recentlyDismissed = Date.now() - dismissedAt < DISMISS_TTL_MS;
 
     if (ios && !recentlyDismissed) {
@@ -86,8 +91,19 @@ export const PwaSetup: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    if (!showGuideModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowGuideModal(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showGuideModal]);
+
   const handleDismiss = () => {
-    localStorage.setItem(DISMISS_KEY, String(Date.now()));
+    try {
+      localStorage.setItem(DISMISS_KEY, String(Date.now()));
+    } catch {}
     setShowBanner(false);
   };
 
@@ -109,12 +125,12 @@ export const PwaSetup: React.FC = () => {
 
   return (
     <>
-      {/* Compact Mobile Install Banner */}
-      {showBanner && (
+      {/* Compact Mobile Install Banner (lifted above MobileNav + button & safe-area, hidden on /login) */}
+      {showBanner && pathname !== "/login" && (
         <div
           role="region"
           aria-label="Install app to home screen"
-          className="fixed left-3 right-3 bottom-20 z-40 md:hidden rounded-2xl border border-blue-500/35 bg-[#0f172a]/95 backdrop-blur-md px-3.5 py-3 shadow-2xl shadow-black/60"
+          className="fixed left-3 right-3 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-40 md:hidden rounded-2xl border border-blue-500/35 bg-[#0f172a]/95 backdrop-blur-md px-3.5 py-3 shadow-2xl shadow-black/60"
         >
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">

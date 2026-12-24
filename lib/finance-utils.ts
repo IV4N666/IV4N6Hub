@@ -1,87 +1,110 @@
 import { Transaction, MonthlyStats, YearlyStats } from "./types";
 import { getCategoryMeta } from "./category-meta";
-import { format, startOfYear, endOfYear, eachMonthOfInterval } from "date-fns";
+import {
+  getMytCurrentMonth,
+  getMytCurrentYear,
+  getMytDateParts,
+  getMytMonthRange,
+  getMytTodayString,
+  roundMoney,
+} from "./date-utils";
+
+const MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+const MONTH_SHORT = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 
 export function computeMonthlyStats(
   transactions: Transaction[],
   yearMonth: string // "YYYY-MM"
 ): MonthlyStats {
-  const [yearStr, monthStr] = yearMonth.split("-");
-  const year = parseInt(yearStr, 10);
-  const month = parseInt(monthStr, 10);
+  const range = getMytMonthRange(yearMonth);
+  const { year, month, daysInMonth } = range;
 
-  const monthDate = new Date(year, month - 1, 1);
-  const monthName = format(monthDate, "MMMM yyyy");
-  const daysInMonth = new Date(year, month, 0).getDate();
-
-  // Filter transactions for this month
-  const monthTransactions = transactions.filter((t) => {
-    const tDate = new Date(t.date);
-    return (
-      tDate.getFullYear() === year && tDate.getMonth() === month - 1
-    );
-  });
+  const dailyMap = new Map<number, { expense: number; income: number }>();
+  for (let d = 1; d <= daysInMonth; d++) {
+    dailyMap.set(d, { expense: 0, income: 0 });
+  }
 
   let totalExpense = 0;
   let totalIncome = 0;
-  const categoryMap: Record<string, { total: number; count: number }> = {};
-  const dailyMap: Record<number, { expense: number; income: number }> = {};
+  let transactionCount = 0;
+  const categoryTotals: Record<string, { total: number; count: number }> = {};
 
-  for (let d = 1; d <= daysInMonth; d++) {
-    dailyMap[d] = { expense: 0, income: 0 };
+  for (const t of transactions) {
+    const parts = getMytDateParts(t.date);
+    if (parts.year !== year || parts.month !== month) continue;
+    if (t.type === "TRANSFER") continue; // Exclude inter-account transfers from spend/income
+
+    const amt = Number.isFinite(t.amount) ? t.amount : 0;
+    transactionCount += 1;
+
+    const bucket = dailyMap.get(parts.day);
+    if (t.type === "EXPENSE") {
+      totalExpense += amt;
+      if (bucket) bucket.expense += amt;
+      if (!categoryTotals[t.category]) {
+        categoryTotals[t.category] = { total: 0, count: 0 };
+      }
+      categoryTotals[t.category].total += amt;
+      categoryTotals[t.category].count += 1;
+    } else if (t.type === "INCOME") {
+      totalIncome += amt;
+      if (bucket) bucket.income += amt;
+    }
   }
 
-  monthTransactions.forEach((t) => {
-    const d = new Date(t.date).getDate();
-    if (t.type === "EXPENSE") {
-      totalExpense += t.amount;
-      if (!categoryMap[t.category]) {
-        categoryMap[t.category] = { total: 0, count: 0 };
-      }
-      categoryMap[t.category].total += t.amount;
-      categoryMap[t.category].count += 1;
-      if (dailyMap[d]) dailyMap[d].expense += t.amount;
-    } else if (t.type === "INCOME") {
-      totalIncome += t.amount;
-      if (dailyMap[d]) dailyMap[d].income += t.amount;
-    }
-  });
+  const roundedExpense = roundMoney(totalExpense);
+  const roundedIncome = roundMoney(totalIncome);
+  const netSavings = roundMoney(roundedIncome - roundedExpense);
+  const savingsRate =
+    roundedIncome > 0
+      ? roundMoney((netSavings / roundedIncome) * 100)
+      : roundedExpense > 0
+      ? -100
+      : 0;
 
-  const categoryBreakdown = Object.entries(categoryMap)
-    .map(([cat, val]) => ({
-      category: cat,
-      total: Math.round(val.total * 100) / 100,
-      percentage:
-        totalExpense > 0
-          ? Math.round((val.total / totalExpense) * 1000) / 10
-          : 0,
-      color: getCategoryMeta(cat).color,
-      count: val.count,
-    }))
+  // For the current in-progress month, average over elapsed days instead of full daysInMonth
+  const todayParts = getMytDateParts(getMytTodayString());
+  const elapsedDays =
+    range.yearMonth === getMytCurrentMonth()
+      ? Math.max(1, todayParts.day)
+      : daysInMonth;
+
+  const categoryBreakdown = Object.entries(categoryTotals)
+    .map(([category, data]) => {
+      const meta = getCategoryMeta(category);
+      return {
+        category,
+        total: roundMoney(data.total),
+        percentage: roundedExpense > 0 ? roundMoney((data.total / roundedExpense) * 100) : 0,
+        color: meta.color,
+        count: data.count,
+      };
+    })
     .sort((a, b) => b.total - a.total);
 
-  const dailySpending = Object.entries(dailyMap).map(([day, val]) => ({
-    day: parseInt(day, 10),
-    date: `${yearMonth}-${String(day).padStart(2, "0")}`,
-    expense: Math.round(val.expense * 100) / 100,
-    income: Math.round(val.income * 100) / 100,
+  const mm = String(month).padStart(2, "0");
+  const dailySpending = Array.from(dailyMap.entries()).map(([day, data]) => ({
+    day,
+    date: `${year}-${mm}-${String(day).padStart(2, "0")}`,
+    expense: roundMoney(data.expense),
+    income: roundMoney(data.income),
   }));
 
-  const netSavings = totalIncome - totalExpense;
-  const savingsRate =
-    totalIncome > 0 ? Math.round((netSavings / totalIncome) * 1000) / 10 : 0;
-  const dailyAverageSpend =
-    daysInMonth > 0 ? Math.round((totalExpense / daysInMonth) * 100) / 100 : 0;
-
   return {
-    month: yearMonth,
-    monthName,
-    totalExpense: Math.round(totalExpense * 100) / 100,
-    totalIncome: Math.round(totalIncome * 100) / 100,
-    netSavings: Math.round(netSavings * 100) / 100,
+    month: range.yearMonth,
+    monthName: `${MONTH_NAMES[month - 1]} ${year}`,
+    totalExpense: roundedExpense,
+    totalIncome: roundedIncome,
+    netSavings,
     savingsRate,
-    dailyAverageSpend,
-    transactionCount: monthTransactions.length,
+    dailyAverageSpend: roundMoney(roundedExpense / elapsedDays),
+    transactionCount,
     categoryBreakdown,
     dailySpending,
   };
@@ -91,74 +114,75 @@ export function computeYearlyStats(
   transactions: Transaction[],
   year: number
 ): YearlyStats {
-  const yearDate = new Date(year, 0, 1);
-  const months = eachMonthOfInterval({
-    start: startOfYear(yearDate),
-    end: endOfYear(yearDate),
-  });
+  const safeYear =
+    Number.isInteger(year) && year >= 2000 && year <= 2100 ? year : getMytCurrentYear();
 
-  const monthlyBreakdown = months.map((m, idx) => {
-    const monthNum = idx + 1;
-    const monthTransactions = transactions.filter((t) => {
-      const tDate = new Date(t.date);
-      return tDate.getFullYear() === year && tDate.getMonth() === idx;
-    });
+  const monthlyTotals = Array.from({ length: 12 }, () => ({ expense: 0, income: 0 }));
+  const categoryTotals: Record<string, number> = {};
+  let totalExpense = 0;
+  let totalIncome = 0;
 
-    let expense = 0;
-    let income = 0;
+  // Single O(n) pass across all transactions in MYT timezone
+  for (const t of transactions) {
+    if (t.type === "TRANSFER") continue;
+    const parts = getMytDateParts(t.date);
+    if (parts.year !== safeYear) continue;
 
-    monthTransactions.forEach((t) => {
-      if (t.type === "EXPENSE") expense += t.amount;
-      else if (t.type === "INCOME") income += t.amount;
-    });
+    const amt = Number.isFinite(t.amount) ? t.amount : 0;
+    const mIdx = parts.month - 1;
+    if (t.type === "EXPENSE") {
+      totalExpense += amt;
+      monthlyTotals[mIdx].expense += amt;
+      categoryTotals[t.category] = (categoryTotals[t.category] || 0) + amt;
+    } else if (t.type === "INCOME") {
+      totalIncome += amt;
+      monthlyTotals[mIdx].income += amt;
+    }
+  }
 
+  const roundedExpense = roundMoney(totalExpense);
+  const roundedIncome = roundMoney(totalIncome);
+  const netSavings = roundMoney(roundedIncome - roundedExpense);
+  const savingsRate =
+    roundedIncome > 0
+      ? roundMoney((netSavings / roundedIncome) * 100)
+      : roundedExpense > 0
+      ? -100
+      : 0;
+
+  const monthlyBreakdown = monthlyTotals.map((m, idx) => {
+    const exp = roundMoney(m.expense);
+    const inc = roundMoney(m.income);
     return {
-      monthIndex: monthNum,
-      monthName: format(m, "MMMM"),
-      shortName: format(m, "MMM"),
-      expense: Math.round(expense * 100) / 100,
-      income: Math.round(income * 100) / 100,
-      net: Math.round((income - expense) * 100) / 100,
+      monthIndex: idx,
+      monthName: MONTH_NAMES[idx],
+      shortName: MONTH_SHORT[idx],
+      expense: exp,
+      income: inc,
+      net: roundMoney(inc - exp),
     };
   });
 
-  let totalExpense = 0;
-  let totalIncome = 0;
-  const categoryMap: Record<string, number> = {};
+  const todayParts = getMytDateParts(getMytTodayString());
+  const elapsedMonths = safeYear === getMytCurrentYear() ? Math.max(1, todayParts.month) : 12;
 
-  transactions
-    .filter((t) => new Date(t.date).getFullYear() === year)
-    .forEach((t) => {
-      if (t.type === "EXPENSE") {
-        totalExpense += t.amount;
-        categoryMap[t.category] = (categoryMap[t.category] || 0) + t.amount;
-      } else if (t.type === "INCOME") {
-        totalIncome += t.amount;
-      }
-    });
-
-  const topExpenseCategories = Object.entries(categoryMap)
-    .map(([cat, total]) => ({
-      category: cat,
-      total: Math.round(total * 100) / 100,
-      percentage:
-        totalExpense > 0 ? Math.round((total / totalExpense) * 1000) / 10 : 0,
-      color: getCategoryMeta(cat).color,
+  const topExpenseCategories = Object.entries(categoryTotals)
+    .map(([category, total]) => ({
+      category,
+      total: roundMoney(total),
+      percentage: roundedExpense > 0 ? roundMoney((total / roundedExpense) * 100) : 0,
+      color: getCategoryMeta(category).color,
     }))
     .sort((a, b) => b.total - a.total);
 
-  const netSavings = totalIncome - totalExpense;
-  const savingsRate =
-    totalIncome > 0 ? Math.round((netSavings / totalIncome) * 1000) / 10 : 0;
-
   return {
-    year,
-    totalExpense: Math.round(totalExpense * 100) / 100,
-    totalIncome: Math.round(totalIncome * 100) / 100,
-    netSavings: Math.round(netSavings * 100) / 100,
+    year: safeYear,
+    totalExpense: roundedExpense,
+    totalIncome: roundedIncome,
+    netSavings,
     savingsRate,
-    monthlyAverageExpense: Math.round((totalExpense / 12) * 100) / 100,
-    monthlyAverageIncome: Math.round((totalIncome / 12) * 100) / 100,
+    monthlyAverageExpense: roundMoney(roundedExpense / elapsedMonths),
+    monthlyAverageIncome: roundMoney(roundedIncome / elapsedMonths),
     monthlyBreakdown,
     topExpenseCategories,
   };

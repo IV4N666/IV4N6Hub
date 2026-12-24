@@ -1,9 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import {
+  createLedgerTransaction,
+  updateLedgerTransaction,
+  deleteLedgerTransaction,
+  serializeTransaction,
+  LedgerValidationError,
+} from "@/lib/ledger";
+import { getMytMonthRange, parseUserDate } from "@/lib/date-utils";
+import {
+  requireAuth,
+  parsePositiveAmount,
+  parseSafeLimit,
+  handleApiError,
+} from "@/lib/api-utils";
+import { DEFAULT_CURRENCY } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
+  const denied = await requireAuth(request);
+  if (denied) return denied;
+
   try {
     const { searchParams } = new URL(request.url);
     const category = searchParams.get("category");
@@ -13,20 +31,16 @@ export async function GET(request: NextRequest) {
     const accountId = searchParams.get("accountId");
     const tag = searchParams.get("tag");
     const query = searchParams.get("q");
-    const month = searchParams.get("month"); // "YYYY-MM"
-    const limit = parseInt(searchParams.get("limit") || "100", 10);
+    const month = searchParams.get("month");
+    const limit = parseSafeLimit(searchParams.get("limit"), 100, 500);
+    const offsetRaw = parseInt(searchParams.get("offset") || "0", 10);
+    const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? offsetRaw : 0;
 
     const where: any = {};
+    if (category && category !== "ALL") where.category = category;
+    if (subCategory && subCategory !== "ALL") where.subCategory = subCategory;
+    if (type && type !== "ALL") where.type = type;
 
-    if (category && category !== "ALL") {
-      where.category = category;
-    }
-    if (subCategory && subCategory !== "ALL") {
-      where.subCategory = subCategory;
-    }
-    if (type && type !== "ALL") {
-      where.type = type;
-    }
     if (source && source !== "ALL") {
       if (source === "AI_CHAT") {
         where.source = { in: ["AI_CHAT", "WHATSAPP_TEXT"] };
@@ -36,15 +50,13 @@ export async function GET(request: NextRequest) {
         where.source = source;
       }
     }
-    const andConditions: any[] = [];
 
+    const andConditions: any[] = [];
     if (accountId && accountId !== "ALL") {
-      andConditions.push({
-        OR: [{ accountId: accountId }, { toAccountId: accountId }],
-      });
+      andConditions.push({ OR: [{ accountId }, { toAccountId: accountId }] });
     }
     if (tag) {
-      where.tags = { contains: tag };
+      where.tags = { contains: tag, mode: "insensitive" };
     }
     if (query) {
       andConditions.push({
@@ -57,333 +69,151 @@ export async function GET(request: NextRequest) {
         ],
       });
     }
-    if (andConditions.length > 0) {
-      where.AND = andConditions;
-    }
-    if (month) {
-      const [y, m] = month.split("-").map(Number);
-      const start = new Date(y, m - 1, 1);
-      const end = new Date(y, m, 0, 23, 59, 59, 999);
-      where.date = {
-        gte: start,
-        lte: end,
-      };
+    if (andConditions.length > 0) where.AND = andConditions;
+
+    if (month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      const { start, end } = getMytMonthRange(month);
+      where.date = { gte: start, lte: end };
     }
 
-    const transactions = await db.transaction.findMany({
-      where,
-      orderBy: { date: "desc" },
-      take: limit,
-      include: {
-        account: true,
-        toAccount: true,
-      },
-    });
+    const [transactions, total] = await Promise.all([
+      db.transaction.findMany({
+        where,
+        orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+        take: limit,
+        skip: offset,
+        include: { account: true, toAccount: true },
+      }),
+      db.transaction.count({ where }),
+    ]);
 
     return NextResponse.json({
       success: true,
       count: transactions.length,
-      transactions,
+      total,
+      hasMore: offset + transactions.length < total,
+      transactions: transactions.map(serializeTransaction),
     });
-  } catch (error: any) {
-    console.error("Error fetching transactions:", error);
-    return NextResponse.json(
-      { success: false, error: error.message },
-      { status: 500 }
-    );
+  } catch (error) {
+    return handleApiError(error, "Failed to fetch transactions");
   }
 }
 
 export async function POST(request: NextRequest) {
+  const denied = await requireAuth(request);
+  if (denied) return denied;
+
   try {
     const body = await request.json();
-    const {
-      amount,
-      type = "EXPENSE",
-      category = "Other",
-      subCategory,
-      tags,
-      description,
-      source = "WEB_MANUAL",
-      rawInput,
-      currency = "MYR",
-      accountId,
-      toAccountId,
-      date = new Date().toISOString(),
-    } = body;
-
-    if (!amount || isNaN(Number(amount))) {
+    const amount = parsePositiveAmount(body?.amount);
+    if (amount === null) {
       return NextResponse.json(
-        { success: false, error: "Valid amount is required" },
+        { success: false, error: "Valid positive amount is required" },
         { status: 400 }
       );
     }
 
-    const numAmount = Math.abs(Number(amount));
-    const validCategory =
-      type === "TRANSFER"
-        ? "Transfer"
-        : type === "INCOME"
-        ? category || "Salary & Income"
-        : category || "Food & Dining";
+    const parsedDate = parseUserDate(body.date, new Date());
+    if (!parsedDate) {
+      return NextResponse.json({ success: false, error: "Invalid transaction date" }, { status: 400 });
+    }
 
-    const defaultDesc =
-      type === "TRANSFER"
-        ? "Account Transfer"
-        : type === "INCOME"
-        ? "Income"
-        : "Expense";
-
-    // Atomically create Transaction and update Account balances
-    const transaction = await db.$transaction(async (txClient) => {
-      const createdTx = await txClient.transaction.create({
-        data: {
-          amount: numAmount,
-          type: type === "INCOME" ? "INCOME" : type === "TRANSFER" ? "TRANSFER" : "EXPENSE",
-          category: validCategory,
-          subCategory: subCategory || null,
-          tags: tags || null,
-          description: description?.trim() || defaultDesc,
-          source,
-          rawInput,
-          currency,
-          accountId: accountId || null,
-          toAccountId: type === "TRANSFER" ? toAccountId || null : null,
-          date: new Date(date),
-        },
-        include: {
-          account: true,
-          toAccount: true,
-        },
-      });
-
-      if (type === "TRANSFER") {
-        if (accountId) {
-          await txClient.account.update({
-            where: { id: accountId },
-            data: { balance: { decrement: numAmount } },
-          });
-        }
-        if (toAccountId) {
-          await txClient.account.update({
-            where: { id: toAccountId },
-            data: { balance: { increment: numAmount } },
-          });
-        }
-      } else if (type === "EXPENSE" && accountId) {
-        await txClient.account.update({
-          where: { id: accountId },
-          data: { balance: { decrement: numAmount } },
-        });
-      } else if (type === "INCOME" && accountId) {
-        await txClient.account.update({
-          where: { id: accountId },
-          data: { balance: { increment: numAmount } },
-        });
-      }
-
-      return createdTx;
+    const transaction = await createLedgerTransaction({
+      amount,
+      type: body.type || "EXPENSE",
+      category: body.category || "Other",
+      subCategory: body.subCategory || null,
+      tags: body.tags || null,
+      description: body.description || null,
+      source: body.source || "WEB_MANUAL",
+      rawInput: body.rawInput || null,
+      currency: body.currency || DEFAULT_CURRENCY,
+      accountId: body.accountId || null,
+      toAccountId: body.toAccountId || null,
+      date: parsedDate,
     });
 
-    return NextResponse.json({
-      success: true,
-      transaction,
-    });
-  } catch (error: any) {
-    console.error("Error creating transaction:", error);
-    return NextResponse.json(
-      { success: false, error: error.message },
-      { status: 500 }
-    );
+    return NextResponse.json({ success: true, transaction });
+  } catch (error) {
+    if (error instanceof LedgerValidationError) {
+      return NextResponse.json({ success: false, error: error.message }, { status: error.status });
+    }
+    return handleApiError(error, "Failed to create transaction");
   }
 }
 
 export async function PUT(request: NextRequest) {
+  const denied = await requireAuth(request);
+  if (denied) return denied;
+
   try {
     const body = await request.json();
-    const {
+    const id = typeof body?.id === "string" ? body.id.trim() : "";
+    if (!id) {
+      return NextResponse.json({ success: false, error: "Transaction ID is required" }, { status: 400 });
+    }
+
+    let amount: number | undefined;
+    if (body.amount !== undefined) {
+      const parsed = parsePositiveAmount(body.amount);
+      if (parsed === null) {
+        return NextResponse.json(
+          { success: false, error: "Amount must be a positive number" },
+          { status: 400 }
+        );
+      }
+      amount = parsed;
+    }
+
+    let date: Date | undefined;
+    if (body.date !== undefined) {
+      const parsed = parseUserDate(body.date);
+      if (!parsed) {
+        return NextResponse.json({ success: false, error: "Invalid date" }, { status: 400 });
+      }
+      date = parsed;
+    }
+
+    const updated = await updateLedgerTransaction({
       id,
       amount,
-      type,
-      category,
-      subCategory,
-      tags,
-      description,
-      currency,
-      accountId,
-      toAccountId,
+      type: body.type,
+      category: body.category,
+      subCategory: body.subCategory,
+      tags: body.tags,
+      description: body.description,
+      accountId: body.accountId,
+      toAccountId: body.toAccountId,
       date,
-    } = body;
-
-    if (!id) {
-      return NextResponse.json(
-        { success: false, error: "Transaction ID is required" },
-        { status: 400 }
-      );
-    }
-
-    const oldTx = await db.transaction.findUnique({ where: { id } });
-    if (!oldTx) {
-      return NextResponse.json(
-        { success: false, error: "Transaction not found" },
-        { status: 404 }
-      );
-    }
-
-    // 1. Revert previous balance impact
-    if (oldTx.type === "TRANSFER") {
-      if (oldTx.accountId) {
-        await db.account.update({
-          where: { id: oldTx.accountId },
-          data: { balance: { increment: oldTx.amount } },
-        }).catch(() => {});
-      }
-      if (oldTx.toAccountId) {
-        await db.account.update({
-          where: { id: oldTx.toAccountId },
-          data: { balance: { decrement: oldTx.amount } },
-        }).catch(() => {});
-      }
-    } else if (oldTx.type === "EXPENSE" && oldTx.accountId) {
-      await db.account.update({
-        where: { id: oldTx.accountId },
-        data: { balance: { increment: oldTx.amount } },
-      }).catch(() => {});
-    } else if (oldTx.type === "INCOME" && oldTx.accountId) {
-      await db.account.update({
-        where: { id: oldTx.accountId },
-        data: { balance: { decrement: oldTx.amount } },
-      }).catch(() => {});
-    }
-
-    // 2. Determine new values
-    const newAmount = amount !== undefined ? Math.abs(Number(amount)) : oldTx.amount;
-    const newType =
-      type !== undefined
-        ? type === "INCOME"
-          ? "INCOME"
-          : type === "TRANSFER"
-          ? "TRANSFER"
-          : "EXPENSE"
-        : oldTx.type;
-    const newAccountId = accountId !== undefined ? (accountId || null) : oldTx.accountId;
-    const newToAccountId = toAccountId !== undefined ? (toAccountId || null) : oldTx.toAccountId;
-
-    // 3. Apply new balance impact
-    if (newType === "TRANSFER") {
-      if (newAccountId) {
-        await db.account.update({
-          where: { id: newAccountId },
-          data: { balance: { decrement: newAmount } },
-        }).catch(() => {});
-      }
-      if (newToAccountId) {
-        await db.account.update({
-          where: { id: newToAccountId },
-          data: { balance: { increment: newAmount } },
-        }).catch(() => {});
-      }
-    } else if (newType === "EXPENSE" && newAccountId) {
-      await db.account.update({
-        where: { id: newAccountId },
-        data: { balance: { decrement: newAmount } },
-      }).catch(() => {});
-    } else if (newType === "INCOME" && newAccountId) {
-      await db.account.update({
-        where: { id: newAccountId },
-        data: { balance: { increment: newAmount } },
-      }).catch(() => {});
-    }
-
-    const updated = await db.transaction.update({
-      where: { id },
-      data: {
-        ...(amount !== undefined && { amount: newAmount }),
-        ...(type !== undefined && { type: newType }),
-        ...(category !== undefined && { category }),
-        ...(subCategory !== undefined && { subCategory }),
-        ...(tags !== undefined && { tags }),
-        ...(description !== undefined && { description }),
-        ...(currency !== undefined && { currency }),
-        accountId: newAccountId,
-        toAccountId: newToAccountId,
-        ...(date !== undefined && { date: new Date(date) }),
-      },
-      include: {
-        account: true,
-        toAccount: true,
-      },
     });
 
-    return NextResponse.json({
-      success: true,
-      transaction: updated,
-    });
-  } catch (error: any) {
-    console.error("Error updating transaction:", error);
-    return NextResponse.json(
-      { success: false, error: error.message },
-      { status: 500 }
-    );
+    return NextResponse.json({ success: true, transaction: updated });
+  } catch (error) {
+    if (error instanceof LedgerValidationError) {
+      return NextResponse.json({ success: false, error: error.message }, { status: error.status });
+    }
+    return handleApiError(error, "Failed to update transaction");
   }
 }
 
 export async function DELETE(request: NextRequest) {
+  const denied = await requireAuth(request);
+  if (denied) return denied;
+
   try {
     const { searchParams } = new URL(request.url);
     const id = searchParams.get("id");
-
     if (!id) {
-      return NextResponse.json(
-        { success: false, error: "Transaction ID is required" },
-        { status: 400 }
-      );
+      return NextResponse.json({ success: false, error: "Transaction ID is required" }, { status: 400 });
     }
 
-    await db.$transaction(async (txClient) => {
-      const tx = await txClient.transaction.findUnique({ where: { id } });
-      if (!tx) return;
+    const deleted = await deleteLedgerTransaction(id);
+    if (!deleted) {
+      return NextResponse.json({ success: false, error: "Transaction not found" }, { status: 404 });
+    }
 
-      // Revert account balance changes
-      if (tx.type === "TRANSFER") {
-        if (tx.accountId) {
-          await txClient.account.update({
-            where: { id: tx.accountId },
-            data: { balance: { increment: tx.amount } },
-          });
-        }
-        if (tx.toAccountId) {
-          await txClient.account.update({
-            where: { id: tx.toAccountId },
-            data: { balance: { decrement: tx.amount } },
-          });
-        }
-      } else if (tx.type === "EXPENSE" && tx.accountId) {
-        await txClient.account.update({
-          where: { id: tx.accountId },
-          data: { balance: { increment: tx.amount } },
-        });
-      } else if (tx.type === "INCOME" && tx.accountId) {
-        await txClient.account.update({
-          where: { id: tx.accountId },
-          data: { balance: { decrement: tx.amount } },
-        });
-      }
-
-      await txClient.transaction.delete({
-        where: { id },
-      });
-    });
-
-    return NextResponse.json({
-      success: true,
-      message: "Transaction deleted and balances updated",
-    });
-  } catch (error: any) {
-    console.error("Error deleting transaction:", error);
-    return NextResponse.json(
-      { success: false, error: error.message },
-      { status: 500 }
-    );
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    return handleApiError(error, "Failed to delete transaction");
   }
 }

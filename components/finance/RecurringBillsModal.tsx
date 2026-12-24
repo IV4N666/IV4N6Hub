@@ -1,19 +1,17 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   X,
   Plus,
-  Calendar,
-  DollarSign,
-  Clock,
   CheckCircle2,
   Trash2,
   AlertCircle,
   Repeat,
   Zap,
   Loader2,
-  CreditCard,
+  Pause,
+  Play,
 } from "lucide-react";
 import { RecurringBill, Account, RecurringFrequency } from "@/lib/types";
 import { formatCurrency, CATEGORY_DEFINITIONS } from "@/lib/category-meta";
@@ -35,96 +33,113 @@ export const RecurringBillsModal: React.FC<RecurringBillsModalProps> = ({
   onSuccess,
 }) => {
   const [bills, setBills] = useState<RecurringBill[]>([]);
+  const [monthlyCommit, setMonthlyCommit] = useState(0);
   const [loading, setLoading] = useState(true);
   const [showAddForm, setShowAddForm] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [executingId, setExecutingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const msgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // New bill state
+  // Form state
   const [name, setName] = useState("");
   const [amount, setAmount] = useState("");
   const [type, setType] = useState<"EXPENSE" | "INCOME">("EXPENSE");
   const [category, setCategory] = useState("Bills & Utilities");
   const [frequency, setFrequency] = useState<RecurringFrequency>("MONTHLY");
-  const [nextDueDate, setNextDueDate] = useState(
-    format(new Date(), "yyyy-MM-dd")
-  );
-  const [accountId, setAccountId] = useState<string>("");
+  const [nextDueDate, setNextDueDate] = useState(format(new Date(), "yyyy-MM-dd"));
+  const [accountId, setAccountId] = useState("");
+  const [autoExecute, setAutoExecute] = useState(false);
+
+  const flashSuccess = (msg: string) => {
+    setSuccessMsg(msg);
+    if (msgTimerRef.current) clearTimeout(msgTimerRef.current);
+    msgTimerRef.current = setTimeout(() => setSuccessMsg(null), 3000);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (msgTimerRef.current) clearTimeout(msgTimerRef.current);
+    };
+  }, []);
 
   const fetchBills = async () => {
     try {
       setLoading(true);
       const res = await fetch("/api/finance/recurring");
       const data = await res.json();
-      if (data.success) {
-        setBills(data.recurring || []);
+      if (res.ok && data.success) {
+        setBills(data.bills || data.recurring || []);
+        setMonthlyCommit(data.summary?.monthlyExpenseCommit || 0);
       }
-    } catch (err: any) {
-      console.error("Failed to load recurring bills:", err);
+    } catch {
+      setError("Failed to load recurring bills.");
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (isOpen) {
-      fetchBills();
-      if (accounts.length > 0 && !accountId) {
-        setAccountId(accounts[0].id);
-      }
+    if (!isOpen) {
+      setError(null);
+      setSuccessMsg(null);
+      setShowAddForm(false);
+      setConfirmDeleteId(null);
+      return;
     }
+    fetchBills();
+    if (accounts.length > 0 && !accountId) setAccountId(accounts[0].id);
   }, [isOpen, accounts]);
 
   useEffect(() => {
     if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
+    const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
   const handleAddBill = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !amount || isNaN(Number(amount))) {
-      setError("Please provide a valid bill name and amount");
+    const numAmt = Number(amount);
+    if (!name.trim() || !Number.isFinite(numAmt) || numAmt <= 0) {
+      setError("Please enter a bill name and positive amount.");
       return;
     }
 
     setIsSubmitting(true);
     setError(null);
-
     try {
       const res = await fetch("/api/finance/recurring", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: name.trim(),
-          amount: Number(amount),
+          amount: numAmt,
+          currency: accounts.find((a) => a.id === accountId)?.currency || currency,
           type,
-          category,
+          category: type === "INCOME" ? "Salary & Income" : category,
           frequency,
           nextDueDate,
+          autoExecute,
           accountId: accountId || null,
         }),
       });
-
       const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Failed to create recurring bill");
-      }
+      if (!res.ok || !data.success) throw new Error(data.error || "Failed to create bill");
 
       setName("");
       setAmount("");
+      setAutoExecute(false);
       setShowAddForm(false);
-      setSuccessMsg("Recurring subscription created successfully!");
-      setTimeout(() => setSuccessMsg(null), 3000);
-      fetchBills();
-      if (onSuccess) onSuccess();
+      flashSuccess("Recurring bill created!");
+      await fetchBills();
+      onSuccess?.();
     } catch (err: any) {
       setError(err.message || "Failed to save bill");
     } finally {
@@ -133,27 +148,20 @@ export const RecurringBillsModal: React.FC<RecurringBillsModalProps> = ({
   };
 
   const handleExecuteNow = async (billId: string) => {
+    if (executingId) return;
+    setExecutingId(billId);
+    setError(null);
     try {
-      setExecutingId(billId);
-      setError(null);
       const res = await fetch("/api/finance/recurring", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: billId,
-          action: "EXECUTE_NOW",
-        }),
+        body: JSON.stringify({ id: billId, action: "EXECUTE_NOW" }),
       });
-
       const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Failed to execute payment");
-      }
-
-      setSuccessMsg(data.message || "Payment recorded in ledger!");
-      setTimeout(() => setSuccessMsg(null), 3000);
-      fetchBills();
-      if (onSuccess) onSuccess();
+      if (!res.ok || !data.success) throw new Error(data.error || "Execution failed");
+      flashSuccess(data.message || "Payment recorded!");
+      await fetchBills();
+      onSuccess?.();
     } catch (err: any) {
       setError(err.message || "Execution failed");
     } finally {
@@ -161,16 +169,34 @@ export const RecurringBillsModal: React.FC<RecurringBillsModalProps> = ({
     }
   };
 
-  const handleDelete = async (billId: string) => {
-    if (!confirm("Are you sure you want to delete this recurring bill?")) return;
+  const handleToggleActive = async (bill: RecurringBill) => {
     try {
-      await fetch(`/api/finance/recurring?id=${billId}`, { method: "DELETE" });
-      fetchBills();
-      if (onSuccess) onSuccess();
+      const res = await fetch("/api/finance/recurring", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: bill.id, isActive: !bill.isActive }),
+      });
+      if (!res.ok) throw new Error();
+      await fetchBills();
+      onSuccess?.();
+    } catch {
+      setError("Failed to toggle bill status.");
+    }
+  };
+
+  const handleDelete = async (billId: string) => {
+    try {
+      const res = await fetch(`/api/finance/recurring?id=${billId}`, { method: "DELETE" });
+      if (!res.ok) throw new Error("Failed to delete bill");
+      setConfirmDeleteId(null);
+      await fetchBills();
+      onSuccess?.();
     } catch (err: any) {
       setError(err.message || "Failed to delete bill");
     }
   };
+
+  const expenseCategories = Object.keys(CATEGORY_DEFINITIONS).filter((c) => c !== "Salary & Income");
 
   return (
     <div
@@ -178,13 +204,10 @@ export const RecurringBillsModal: React.FC<RecurringBillsModalProps> = ({
       aria-modal="true"
       aria-labelledby="recurring-bills-title"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="relative w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-800 bg-[#111827] shadow-2xl">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-800 p-5">
+      <div className="relative w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl border border-slate-800 bg-[#111827] shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-800 p-5 shrink-0">
           <div className="flex items-center gap-3">
             <Repeat className="h-5 w-5 text-purple-400 shrink-0" aria-hidden="true" />
             <div>
@@ -192,30 +215,28 @@ export const RecurringBillsModal: React.FC<RecurringBillsModalProps> = ({
                 Recurring Bills & Subscriptions
               </h3>
               <p className="text-xs text-slate-400">
-                Manage Netflix, Rent, Utilities, Salary & automate repeat payments
+                Est. monthly fixed expense:{" "}
+                <strong className="text-slate-200">{formatCurrency(monthlyCommit, currency)}</strong>
               </p>
             </div>
           </div>
-
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close recurring bills dialog"
-            className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
+            aria-label="Close recurring bills modal"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Content Body */}
-        <div className="max-h-[75vh] overflow-y-auto p-5 space-y-4">
+        <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {error && (
-            <div className="flex items-center gap-2 rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300">
+            <div role="alert" className="flex items-center gap-2 rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300">
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span>{error}</span>
             </div>
           )}
-
           {successMsg && (
             <div className="flex items-center gap-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 text-xs text-emerald-300">
               <CheckCircle2 className="h-4 w-4 shrink-0" />
@@ -223,229 +244,211 @@ export const RecurringBillsModal: React.FC<RecurringBillsModalProps> = ({
             </div>
           )}
 
-          {/* Add Bill Button or Form */}
-          {!showAddForm ? (
+          <div className="flex justify-end">
             <button
-              onClick={() => setShowAddForm(true)}
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-purple-500/40 bg-purple-950/20 hover:bg-purple-950/40 py-3 text-xs font-bold text-purple-300 transition-all"
+              type="button"
+              onClick={() => setShowAddForm((v) => !v)}
+              className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 px-3.5 py-2 text-xs font-semibold text-white"
             >
-              <Plus className="h-4 w-4" />
-              <span>+ Add New Subscription / Periodic Bill</span>
+              <Plus className="h-3.5 w-3.5" />
+              <span>{showAddForm ? "Cancel" : "Add Recurring Bill"}</span>
             </button>
-          ) : (
-            <form
-              onSubmit={handleAddBill}
-              className="rounded-2xl border border-purple-500/30 bg-purple-950/10 p-4 space-y-3"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-purple-300">
-                  New Recurring Item
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowAddForm(false)}
-                  className="text-xs text-slate-400 hover:text-white"
-                >
-                  Cancel
-                </button>
-              </div>
+          </div>
 
+          {showAddForm && (
+            <form onSubmit={handleAddBill} className="rounded-xl border border-slate-800 bg-[#090d16] p-4 space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="recurring-bill-name" className="text-[11px] font-medium text-slate-400">
-                    Bill / Service Name
-                  </label>
+                  <label className="block text-slate-400 mb-1">Name</label>
                   <input
-                    id="recurring-bill-name"
                     type="text"
                     required
-                    placeholder="e.g. Netflix Premium, House Rent"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-purple-500 focus:outline-none"
+                    placeholder="e.g. Netflix, Rent, Salary"
+                    className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-base sm:text-xs text-white"
                   />
                 </div>
-
                 <div>
-                  <label htmlFor="recurring-bill-amount" className="text-[11px] font-medium text-slate-400">
-                    Amount ({currency})
-                  </label>
+                  <label className="block text-slate-400 mb-1">Amount ({currency})</label>
                   <input
-                    id="recurring-bill-amount"
                     type="number"
                     step="0.01"
+                    min="0.01"
                     required
-                    placeholder="0.00"
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-purple-500 focus:outline-none font-mono tabular-nums"
+                    placeholder="0.00"
+                    className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-base sm:text-xs text-white"
                   />
                 </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="text-[11px] font-medium text-slate-400">
-                    Type
-                  </label>
+                  <label className="block text-slate-400 mb-1">Type</label>
                   <select
                     value={type}
-                    onChange={(e) => setType(e.target.value as any)}
-                    className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-white focus:border-purple-500 focus:outline-none"
+                    onChange={(e) => setType(e.target.value as "EXPENSE" | "INCOME")}
+                    className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white"
                   >
-                    <option value="EXPENSE">Expense (支出)</option>
-                    <option value="INCOME">Income (固定收入)</option>
+                    <option value="EXPENSE">Expense (Bill / Subscription)</option>
+                    <option value="INCOME">Income (Salary / Dividend)</option>
                   </select>
                 </div>
-
+                {type === "EXPENSE" && (
+                  <div>
+                    <label className="block text-slate-400 mb-1">Category</label>
+                    <select
+                      value={category}
+                      onChange={(e) => setCategory(e.target.value)}
+                      className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white"
+                    >
+                      {expenseCategories.map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <div>
-                  <label className="text-[11px] font-medium text-slate-400">
-                    Frequency
-                  </label>
+                  <label className="block text-slate-400 mb-1">Frequency</label>
                   <select
                     value={frequency}
-                    onChange={(e) => setFrequency(e.target.value as any)}
-                    className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-white focus:border-purple-500 focus:outline-none"
+                    onChange={(e) => setFrequency(e.target.value as RecurringFrequency)}
+                    className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white"
                   >
-                    <option value="MONTHLY">Monthly (每月)</option>
-                    <option value="WEEKLY">Weekly (每周)</option>
-                    <option value="YEARLY">Yearly (每年)</option>
-                    <option value="DAILY">Daily (每日)</option>
+                    <option value="MONTHLY">Monthly</option>
+                    <option value="WEEKLY">Weekly</option>
+                    <option value="DAILY">Daily</option>
+                    <option value="YEARLY">Yearly</option>
                   </select>
                 </div>
-
                 <div>
-                  <label className="text-[11px] font-medium text-slate-400">
-                    Next Due Date
-                  </label>
+                  <label className="block text-slate-400 mb-1">Next Due Date</label>
                   <input
                     type="date"
-                    required
                     value={nextDueDate}
                     onChange={(e) => setNextDueDate(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-white focus:border-purple-500 focus:outline-none"
+                    className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white"
                   />
                 </div>
-              </div>
-
-              {accounts.length > 0 && (
                 <div>
-                  <label className="text-[11px] font-medium text-slate-400">
-                    Auto-Debit / Credit Account
-                  </label>
+                  <label className="block text-slate-400 mb-1">Account</label>
                   <select
                     value={accountId}
                     onChange={(e) => setAccountId(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-white focus:border-purple-500 focus:outline-none"
+                    className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white"
                   >
-                    <option value="">-- None (Manual Account) --</option>
-                    {accounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.name} ({acc.type} - {formatCurrency(acc.balance, currency)})
-                      </option>
+                    <option value="">Unassigned</option>
+                    {accounts.map((a) => (
+                      <option key={a.id} value={a.id}>{a.name}</option>
                     ))}
                   </select>
                 </div>
-              )}
-
+                <div className="flex items-end pb-1">
+                  <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoExecute}
+                      onChange={(e) => setAutoExecute(e.target.checked)}
+                    />
+                    <span>Auto-log when due</span>
+                  </label>
+                </div>
+              </div>
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="mt-2 w-full rounded-xl bg-purple-600 hover:bg-purple-500 py-2.5 text-xs font-bold text-white transition-all disabled:opacity-50"
+                className="w-full rounded-xl bg-blue-600 hover:bg-blue-500 py-2.5 font-semibold text-white disabled:opacity-50"
               >
-                {isSubmitting ? "Saving..." : "Create Subscription"}
+                {isSubmitting ? "Saving..." : "Save Recurring Bill"}
               </button>
             </form>
           )}
 
-          {/* List of Bills */}
           {loading ? (
-            <div className="flex h-32 items-center justify-center">
-              <Loader2 className="h-6 w-6 animate-spin text-purple-400" />
-            </div>
+            <div className="py-8 text-center text-xs text-slate-500">Loading recurring bills...</div>
           ) : bills.length === 0 ? (
-            <div className="rounded-2xl border border-slate-800/80 bg-slate-900/40 p-8 text-center">
-              <p className="text-xs text-slate-400">
-                No recurring bills configured yet. Add your monthly rent, Netflix, Spotify, gym membership, or salary!
-              </p>
+            <div className="rounded-xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-400">
+              No recurring bills configured yet.
             </div>
           ) : (
             <div className="space-y-2.5">
-              {bills.map((bill) => {
-                const isPending = executingId === bill.id;
-                return (
-                  <div
-                    key={bill.id}
-                    className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/60 p-4 transition-all hover:border-slate-700"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div
-                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl font-bold text-sm ${
-                          bill.type === "INCOME"
-                            ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
-                            : "bg-purple-500/20 text-purple-400 border border-purple-500/30"
-                        }`}
-                      >
-                        {bill.type === "INCOME" ? "+" : "-"}
-                      </div>
-
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h4 className="text-sm font-bold text-white">
-                            {bill.name}
-                          </h4>
-                          <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-purple-300">
-                            {bill.frequency}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-3 mt-1 text-[11px] text-slate-400">
-                          <span>
-                            Next: {format(new Date(bill.nextDueDate), "MMM d, yyyy")}
-                          </span>
-                          {bill.account && (
-                            <span className="text-slate-300">
-                              💳 {bill.account.name}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-end">
-                      <span
-                        className={`text-sm font-black ${
-                          bill.type === "INCOME" ? "text-emerald-400" : "text-white"
-                        }`}
-                      >
-                        {formatCurrency(bill.amount, currency)}
+              {bills.map((bill) => (
+                <div
+                  key={bill.id}
+                  className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#090d16] p-3.5 ${
+                    !bill.isActive ? "opacity-60" : ""
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-semibold text-white">{bill.name}</span>
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                        {bill.category}
                       </span>
-
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          onClick={() => handleExecuteNow(bill.id)}
-                          disabled={isPending}
-                          title="Record payment in ledger now"
-                          className="flex items-center gap-1 rounded-xl bg-purple-600/30 hover:bg-purple-600/50 border border-purple-500/40 px-2.5 py-1.5 text-xs font-bold text-purple-200 transition-all disabled:opacity-50"
-                        >
-                          {isPending ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Zap className="h-3.5 w-3.5 text-purple-400" />
-                          )}
-                          <span>Pay Now</span>
-                        </button>
-
-                        <button
-                          onClick={() => handleDelete(bill.id)}
-                          className="rounded-xl p-1.5 text-slate-500 hover:bg-rose-500/20 hover:text-rose-400 transition-colors"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
+                      <span className="rounded bg-purple-500/15 border border-purple-500/30 px-1.5 py-0.5 text-[10px] text-purple-300">
+                        {bill.frequency}
+                      </span>
+                      {bill.autoExecute && bill.isActive && (
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                          Auto
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 flex items-center gap-3 text-[11px] text-slate-400">
+                      <span className={bill.type === "INCOME" ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold"}>
+                        {bill.type === "INCOME" ? "+" : "-"}
+                        {formatCurrency(bill.amount, bill.currency || bill.account?.currency || currency)}
+                      </span>
+                      <span>Next: {String(bill.nextDueDate).slice(0, 10)}</span>
+                      {bill.account?.name && <span>· {bill.account.name}</span>}
                     </div>
                   </div>
-                );
-              })}
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleExecuteNow(bill.id)}
+                      disabled={Boolean(executingId)}
+                      className="flex items-center gap-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 disabled:opacity-40"
+                    >
+                      {executingId === bill.id ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Zap className="h-3 w-3" />
+                      )}
+                      <span>Log Now</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggleActive(bill)}
+                      aria-label={bill.isActive ? "Pause bill" : "Resume bill"}
+                      title={bill.isActive ? "Pause" : "Resume"}
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                    >
+                      {bill.isActive ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                    </button>
+
+                    {confirmDeleteId === bill.id ? (
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(bill.id)}
+                        className="rounded-lg bg-rose-600 px-2 py-1 text-[10px] font-semibold text-white"
+                      >
+                        Confirm
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(bill.id)}
+                        aria-label={`Delete ${bill.name}`}
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </div>

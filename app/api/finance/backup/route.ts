@@ -1,227 +1,306 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import {
+  serializeAccount,
+  serializeBudget,
+  serializeRecurringBill,
+  serializeTransaction,
+  toMoneyNumber,
+} from "@/lib/ledger";
+import { requireAuth, neutralizeCsvCell, handleApiError } from "@/lib/api-utils";
+import { getMytTodayString, toMytDateString } from "@/lib/date-utils";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export async function GET(request: NextRequest) {
+  const denied = await requireAuth(request);
+  if (denied) return denied;
+
   try {
     const { searchParams } = new URL(request.url);
     const format = searchParams.get("format") || "json";
-
-    const [transactions, accounts, budgets, recurring] = await Promise.all([
-      db.transaction.findMany({
-        orderBy: { date: "desc" },
-        include: { account: true, toAccount: true },
-      }),
-      db.account.findMany({ orderBy: { createdAt: "asc" } }),
-      db.categoryBudget.findMany(),
-      db.recurringBill.findMany(),
-    ]);
+    const today = getMytTodayString();
 
     if (format === "csv") {
+      const transactions = await db.transaction.findMany({
+        orderBy: { date: "desc" },
+        include: { account: true, toAccount: true },
+      });
+
       const headers = [
-        "ID",
         "Date",
         "Type",
         "Category",
         "SubCategory",
-        "Tags",
+        "Description",
         "Amount",
         "Currency",
-        "Description",
         "Account",
         "ToAccount",
+        "Tags",
         "Source",
       ];
 
-      const csvRows = transactions.map((t) => {
-        return [
-          t.id,
-          t.date.toISOString(),
-          t.type,
-          `"${(t.category || "").replace(/"/g, '""')}"`,
-          `"${(t.subCategory || "").replace(/"/g, '""')}"`,
-          `"${(t.tags || "").replace(/"/g, '""')}"`,
-          t.amount,
-          t.currency,
-          `"${(t.description || "").replace(/"/g, '""')}"`,
-          `"${(t.account?.name || "").replace(/"/g, '""')}"`,
-          `"${(t.toAccount?.name || "").replace(/"/g, '""')}"`,
-          t.source,
-        ].join(",");
-      });
+      const rows = transactions.map((t) => [
+        toMytDateString(t.date),
+        t.type,
+        t.category,
+        t.subCategory || "",
+        t.description || "",
+        toMoneyNumber(t.amount).toFixed(2),
+        t.currency,
+        t.account?.name || "",
+        t.toAccount?.name || "",
+        t.tags || "",
+        t.source,
+      ]);
 
-      const csvContent = [headers.join(","), ...csvRows].join("\n");
+      const csvContent =
+        "\uFEFF" +
+        headers.join(",") +
+        "\n" +
+        rows.map((r) => r.map((cell) => neutralizeCsvCell(cell)).join(",")).join("\n");
 
       return new NextResponse(csvContent, {
+        status: 200,
         headers: {
           "Content-Type": "text/csv; charset=utf-8",
-          "Content-Disposition": `attachment; filename="iv4n6hub_backup_${new Date().toISOString().split("T")[0]}.csv"`,
+          "Content-Disposition": `attachment; filename="iv4n6hub_transactions_${today}.csv"`,
         },
       });
     }
 
-    const backupPayload = {
-      app: "IV4N6Hub",
-      version: "2.0.0",
-      exportedAt: new Date().toISOString(),
-      counts: {
-        transactions: transactions.length,
-        accounts: accounts.length,
-        budgets: budgets.length,
-        recurring: recurring.length,
-      },
-      data: {
-        accounts,
-        budgets,
-        recurring,
-        transactions,
-      },
-    };
+    const [accounts, budgets, recurring, transactions, todos, notes] = await Promise.all([
+      db.account.findMany({ orderBy: { createdAt: "asc" } }),
+      db.categoryBudget.findMany({ orderBy: { category: "asc" } }),
+      db.recurringBill.findMany({ orderBy: { createdAt: "asc" } }),
+      db.transaction.findMany({ orderBy: { date: "desc" } }),
+      db.todoTask.findMany({ orderBy: { createdAt: "desc" } }),
+      db.note.findMany({ orderBy: { createdAt: "desc" } }),
+    ]);
 
     return NextResponse.json({
       success: true,
-      backup: backupPayload,
+      exportedAt: new Date().toISOString(),
+      version: "2.2",
+      stats: {
+        accountsCount: accounts.length,
+        transactionsCount: transactions.length,
+        budgetsCount: budgets.length,
+        recurringCount: recurring.length,
+        todosCount: todos.length,
+        notesCount: notes.length,
+      },
+      data: {
+        accounts: accounts.map(serializeAccount),
+        budgets: budgets.map(serializeBudget),
+        recurring: recurring.map(serializeRecurringBill),
+        transactions: transactions.map(serializeTransaction),
+        todos,
+        notes,
+      },
     });
-  } catch (error: any) {
-    console.error("Error creating backup:", error);
-    return NextResponse.json(
-      { success: false, error: error.message },
-      { status: 500 }
-    );
+  } catch (error) {
+    return handleApiError(error, "Failed to export backup");
   }
 }
 
 export async function POST(request: NextRequest) {
+  const denied = await requireAuth(request);
+  if (denied) return denied;
+
   try {
     const body = await request.json();
-    const { mode, data, transactions } = body;
-
-    if (mode === "RESTORE_JSON") {
-      if (!data || !data.data) {
-        return NextResponse.json(
-          { success: false, error: "Invalid backup JSON format" },
-          { status: 400 }
-        );
-      }
-
-      const {
-        accounts = [],
-        budgets = [],
-        recurring = [],
-        transactions: txs = [],
-      } = data.data;
-
-      // Restore accounts
-      for (const acc of accounts) {
-        await db.account.upsert({
-          where: { id: acc.id },
-          create: {
-            id: acc.id,
-            name: acc.name,
-            type: acc.type,
-            currency: acc.currency || "MYR",
-            balance: acc.balance || 0,
-            initialBalance: acc.initialBalance || 0,
-            color: acc.color || "#3b82f6",
-            icon: acc.icon || "Wallet",
-            isArchived: Boolean(acc.isArchived),
-          },
-          update: {
-            name: acc.name,
-            type: acc.type,
-            currency: acc.currency,
-            balance: acc.balance,
-            color: acc.color,
-            icon: acc.icon,
-            isArchived: Boolean(acc.isArchived),
-          },
-        });
-      }
-
-      // Restore transactions
-      for (const tx of txs) {
-        await db.transaction.upsert({
-          where: { id: tx.id },
-          create: {
-            id: tx.id,
-            amount: tx.amount,
-            type: tx.type,
-            category: tx.category,
-            subCategory: tx.subCategory,
-            tags: tx.tags,
-            description: tx.description,
-            source: tx.source || "WEB_MANUAL",
-            currency: tx.currency || "MYR",
-            accountId: tx.accountId || null,
-            toAccountId: tx.toAccountId || null,
-            date: new Date(tx.date),
-          },
-          update: {
-            amount: tx.amount,
-            type: tx.type,
-            category: tx.category,
-            subCategory: tx.subCategory,
-            tags: tx.tags,
-            description: tx.description,
-            accountId: tx.accountId,
-            toAccountId: tx.toAccountId,
-            date: new Date(tx.date),
-          },
-        });
-      }
-
-      return NextResponse.json({
-        success: true,
-        message: `Successfully restored ${accounts.length} accounts and ${txs.length} transactions`,
-      });
+    if (body?.mode !== "RESTORE_JSON" || !body?.data?.data) {
+      return NextResponse.json({ success: false, error: "Invalid backup JSON format" }, { status: 400 });
     }
 
-    if (mode === "IMPORT_BATCH_TRANSACTIONS") {
-      if (!Array.isArray(transactions) || transactions.length === 0) {
-        return NextResponse.json(
-          { success: false, error: "No transactions provided for import" },
-          { status: 400 }
-        );
-      }
+    const {
+      accounts = [],
+      budgets = [],
+      recurring = [],
+      transactions: txs = [],
+      todos = [],
+      notes = [],
+    } = body.data.data;
 
-      let importedCount = 0;
-      for (const t of transactions) {
-        if (!t.amount || isNaN(Number(t.amount))) continue;
-        await db.transaction.create({
-          data: {
-            amount: Math.abs(Number(t.amount)),
-            type: t.type === "INCOME" ? "INCOME" : t.type === "TRANSFER" ? "TRANSFER" : "EXPENSE",
-            category: t.category || "Other",
-            subCategory: t.subCategory || null,
-            tags: t.tags || null,
-            description: t.description || "Imported Transaction",
-            source: "API",
-            currency: t.currency || "MYR",
-            accountId: t.accountId || null,
-            toAccountId: t.toAccountId || null,
-            date: t.date ? new Date(t.date) : new Date(),
-          },
-        });
-        importedCount++;
-      }
-
-      return NextResponse.json({
-        success: true,
-        importedCount,
-        message: `Successfully imported ${importedCount} transactions`,
-      });
+    if (!Array.isArray(accounts) || !Array.isArray(txs)) {
+      return NextResponse.json({ success: false, error: "Backup data arrays are malformed" }, { status: 400 });
     }
 
-    return NextResponse.json(
-      { success: false, error: "Unknown backup mode" },
-      { status: 400 }
+    // Atomic full-snapshot restore inside a single Prisma transaction
+    await db.$transaction(
+      async (tx) => {
+        for (const acc of accounts) {
+          if (!acc?.id || !acc?.name) continue;
+          const bal = Number.isFinite(Number(acc.balance)) ? Number(acc.balance) : 0;
+          const initBal = Number.isFinite(Number(acc.initialBalance)) ? Number(acc.initialBalance) : bal;
+          await tx.account.upsert({
+            where: { id: acc.id },
+            create: {
+              id: acc.id,
+              name: String(acc.name),
+              type: acc.type || "BANK",
+              currency: acc.currency || "MYR",
+              balance: bal,
+              initialBalance: initBal,
+              color: acc.color || "#3b82f6",
+              icon: acc.icon || "Wallet",
+              isArchived: Boolean(acc.isArchived),
+            },
+            update: {
+              name: String(acc.name),
+              type: acc.type || "BANK",
+              currency: acc.currency || "MYR",
+              balance: bal,
+              initialBalance: initBal,
+              color: acc.color || "#3b82f6",
+              icon: acc.icon || "Wallet",
+              isArchived: Boolean(acc.isArchived),
+            },
+          });
+        }
+
+        for (const b of Array.isArray(budgets) ? budgets : []) {
+          if (!b?.category) continue;
+          const limit = Number.isFinite(Number(b.monthlyLimit)) ? Math.max(0, Number(b.monthlyLimit)) : 500;
+          await tx.categoryBudget.upsert({
+            where: { category: String(b.category) },
+            create: {
+              category: String(b.category),
+              monthlyLimit: limit,
+              color: b.color || "#3b82f6",
+              icon: b.icon || "DollarSign",
+            },
+            update: { monthlyLimit: limit, color: b.color || "#3b82f6", icon: b.icon || "DollarSign" },
+          });
+        }
+
+        for (const r of Array.isArray(recurring) ? recurring : []) {
+          if (!r?.id || !r?.name) continue;
+          await tx.recurringBill.upsert({
+            where: { id: r.id },
+            create: {
+              id: r.id,
+              name: String(r.name),
+              amount: Math.abs(Number(r.amount) || 0),
+              currency: r.currency || "MYR",
+              type: r.type === "INCOME" ? "INCOME" : "EXPENSE",
+              category: r.category || "Bills & Utilities",
+              subCategory: r.subCategory || null,
+              frequency: r.frequency || "MONTHLY",
+              nextDueDate: r.nextDueDate ? new Date(r.nextDueDate) : new Date(),
+              lastPaidDate: r.lastPaidDate ? new Date(r.lastPaidDate) : null,
+              isActive: r.isActive !== false,
+              autoExecute: Boolean(r.autoExecute),
+              accountId: r.accountId || null,
+            },
+            update: {
+              name: String(r.name),
+              amount: Math.abs(Number(r.amount) || 0),
+              currency: r.currency || "MYR",
+              type: r.type === "INCOME" ? "INCOME" : "EXPENSE",
+              category: r.category || "Bills & Utilities",
+              subCategory: r.subCategory || null,
+              frequency: r.frequency || "MONTHLY",
+              nextDueDate: r.nextDueDate ? new Date(r.nextDueDate) : new Date(),
+              lastPaidDate: r.lastPaidDate ? new Date(r.lastPaidDate) : null,
+              isActive: r.isActive !== false,
+              autoExecute: Boolean(r.autoExecute),
+              accountId: r.accountId || null,
+            },
+          });
+        }
+
+        for (const item of txs) {
+          if (!item?.id) continue;
+          await tx.transaction.upsert({
+            where: { id: item.id },
+            create: {
+              id: item.id,
+              amount: Math.abs(Number(item.amount) || 0),
+              type: item.type || "EXPENSE",
+              category: item.category || "Other",
+              subCategory: item.subCategory || null,
+              tags: item.tags || null,
+              description: item.description || null,
+              source: item.source || "WEB_MANUAL",
+              rawInput: item.rawInput || null,
+              currency: item.currency || "MYR",
+              accountId: item.accountId || null,
+              toAccountId: item.type === "TRANSFER" ? item.toAccountId || null : null,
+              date: item.date ? new Date(item.date) : new Date(),
+            },
+            update: {
+              amount: Math.abs(Number(item.amount) || 0),
+              type: item.type || "EXPENSE",
+              category: item.category || "Other",
+              subCategory: item.subCategory || null,
+              tags: item.tags || null,
+              description: item.description || null,
+              source: item.source || "WEB_MANUAL",
+              rawInput: item.rawInput || null,
+              currency: item.currency || "MYR",
+              accountId: item.accountId || null,
+              toAccountId: item.type === "TRANSFER" ? item.toAccountId || null : null,
+              date: item.date ? new Date(item.date) : new Date(),
+            },
+          });
+        }
+
+        for (const td of Array.isArray(todos) ? todos : []) {
+          if (!td?.id || !td?.title) continue;
+          await tx.todoTask.upsert({
+            where: { id: td.id },
+            create: {
+              id: td.id,
+              title: String(td.title),
+              description: td.description || null,
+              status: td.status === "COMPLETED" ? "COMPLETED" : "PENDING",
+              priority: ["HIGH", "MEDIUM", "LOW"].includes(td.priority) ? td.priority : "MEDIUM",
+              dueDate: td.dueDate ? new Date(td.dueDate) : null,
+            },
+            update: {
+              title: String(td.title),
+              description: td.description || null,
+              status: td.status === "COMPLETED" ? "COMPLETED" : "PENDING",
+              priority: ["HIGH", "MEDIUM", "LOW"].includes(td.priority) ? td.priority : "MEDIUM",
+              dueDate: td.dueDate ? new Date(td.dueDate) : null,
+            },
+          });
+        }
+
+        for (const n of Array.isArray(notes) ? notes : []) {
+          if (!n?.id || !n?.title) continue;
+          await tx.note.upsert({
+            where: { id: n.id },
+            create: {
+              id: n.id,
+              title: String(n.title),
+              content: String(n.content || ""),
+              category: n.category || "General",
+              isPinned: Boolean(n.isPinned),
+              color: n.color || "#3b82f6",
+            },
+            update: {
+              title: String(n.title),
+              content: String(n.content || ""),
+              category: n.category || "General",
+              isPinned: Boolean(n.isPinned),
+              color: n.color || "#3b82f6",
+            },
+          });
+        }
+      },
+      { timeout: 45000 }
     );
-  } catch (error: any) {
-    console.error("Error processing backup:", error);
-    return NextResponse.json(
-      { success: false, error: error.message },
-      { status: 500 }
-    );
+
+    return NextResponse.json({
+      success: true,
+      message: `Restored ${accounts.length} accounts, ${txs.length} transactions, ${budgets.length} budgets, ${recurring.length} bills.`,
+    });
+  } catch (error) {
+    return handleApiError(error, "Failed to restore backup");
   }
 }

@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { CategoryBudget, MonthlyStats } from "@/lib/types";
 import { formatCurrency, getCategoryMeta } from "@/lib/category-meta";
-import { SlidersHorizontal, AlertTriangle, CheckCircle2, Edit3, X } from "lucide-react";
+import { SlidersHorizontal, AlertTriangle, Edit3, X } from "lucide-react";
 
 interface CategoryBudgetListProps {
   budgets: CategoryBudget[];
@@ -21,33 +21,38 @@ export const CategoryBudgetList: React.FC<CategoryBudgetListProps> = ({
   const [editingCategory, setEditingCategory] = useState<string | null>(null);
   const [newLimit, setNewLimit] = useState<string>("");
   const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
-  // Map category expenses
   const spentMap: Record<string, number> = {};
   monthly.categoryBreakdown.forEach((c) => {
     spentMap[c.category] = c.total;
   });
 
   const handleEdit = (category: string, currentLimit: number) => {
+    setSaveError(null);
     setEditingCategory(category);
     setNewLimit(String(currentLimit));
   };
 
   const handleSave = async (category: string) => {
-    if (!newLimit || isNaN(Number(newLimit))) return;
+    const val = Number(newLimit);
+    if (newLimit === "" || !Number.isFinite(val) || val < 0) {
+      setSaveError("Limit must be 0 or greater.");
+      return;
+    }
     setIsSaving(true);
+    setSaveError(null);
     try {
       const res = await fetch("/api/finance/budgets", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ category, monthlyLimit: Number(newLimit) }),
+        body: JSON.stringify({ category, monthlyLimit: val }),
       });
-      if (res.ok) {
-        onBudgetUpdated();
-        setEditingCategory(null);
-      }
-    } catch (err) {
-      console.error("Failed to update budget:", err);
+      if (!res.ok) throw new Error("Failed to save budget");
+      onBudgetUpdated();
+      setEditingCategory(null);
+    } catch {
+      setSaveError("Could not update budget limit.");
     } finally {
       setIsSaving(false);
     }
@@ -71,9 +76,9 @@ export const CategoryBudgetList: React.FC<CategoryBudgetListProps> = ({
         {budgets.map((b) => {
           const spent = spentMap[b.category] || 0;
           const limit = b.monthlyLimit;
-          const percentage = limit > 0 ? Math.round((spent / limit) * 100) : 0;
-          const isOver = percentage > 100;
-          const isWarning = percentage >= 80 && percentage <= 100;
+          const percentage = limit > 0 ? Math.round((spent / limit) * 100) : spent > 0 ? 100 : 0;
+          const isOver = limit > 0 ? spent > limit : spent > 0;
+          const isWarning = !isOver && percentage >= 80;
           const meta = getCategoryMeta(b.category);
 
           const isEditing = editingCategory === b.category;
@@ -106,32 +111,41 @@ export const CategoryBudgetList: React.FC<CategoryBudgetListProps> = ({
               </div>
 
               {isEditing ? (
-                <div className="mt-3 flex items-center gap-2">
-                  <input
-                    type="number"
-                    aria-label={`Monthly limit for ${b.category}`}
-                    value={newLimit}
-                    onChange={(e) => setNewLimit(e.target.value)}
-                    className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono tabular-nums focus:border-blue-500"
-                    placeholder="Monthly Limit"
-                    autoFocus
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleSave(b.category)}
-                    disabled={isSaving}
-                    className="rounded-lg bg-blue-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-500 shrink-0 transition-colors"
-                  >
-                    Save
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditingCategory(null)}
-                    aria-label={`Cancel editing ${b.category} budget`}
-                    className="p-1.5 text-slate-400 hover:text-white shrink-0 rounded-lg transition-colors"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+                <div className="mt-3 space-y-1.5">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min="0"
+                      step="10"
+                      aria-label={`Monthly limit for ${b.category}`}
+                      value={newLimit}
+                      onChange={(e) => setNewLimit(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") handleSave(b.category);
+                        if (e.key === "Escape") setEditingCategory(null);
+                      }}
+                      className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-base sm:text-xs text-white font-mono tabular-nums focus:border-blue-500"
+                      placeholder="Monthly Limit"
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleSave(b.category)}
+                      disabled={isSaving}
+                      className="rounded-lg bg-blue-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-500 shrink-0 transition-colors"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingCategory(null)}
+                      aria-label={`Cancel editing ${b.category} budget`}
+                      className="p-1.5 text-slate-400 hover:text-white shrink-0 rounded-lg transition-colors"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  {saveError && <p className="text-[10px] text-rose-400">{saveError}</p>}
                 </div>
               ) : (
                 <>

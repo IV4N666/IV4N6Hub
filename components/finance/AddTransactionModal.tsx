@@ -4,19 +4,11 @@ import React, { useState, useRef, useEffect } from "react";
 import {
   X,
   Plus,
-  DollarSign,
-  Calendar,
-  Tag,
-  FileText,
   Camera,
   UploadCloud,
-  Sparkles,
   CheckCircle2,
   Receipt,
   Loader2,
-  ArrowRightLeft,
-  Wallet,
-  Hash,
 } from "lucide-react";
 import { CATEGORY_DEFINITIONS, getCategoryMeta, formatCurrency } from "@/lib/category-meta";
 import { Account, TransactionType } from "@/lib/types";
@@ -57,37 +49,61 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const [scannedItems, setScannedItems] = useState<Array<{ name: string; price: number }>>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Fetch accounts
+  // Reset stale modal state whenever opening/closing and load active accounts
   useEffect(() => {
-    if (isOpen) {
-      setType(initialType);
-      setDate(format(new Date(), "yyyy-MM-dd"));
-      fetch("/api/finance/accounts")
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.success && data.accounts) {
-            setAccounts(data.accounts);
-            if (data.accounts.length > 0) {
-              if (!accountId) setAccountId(data.accounts[0].id);
-              if (data.accounts.length > 1 && !toAccountId) {
-                setToAccountId(data.accounts[1].id);
-              }
-            }
-          }
-        })
-        .catch(console.error);
+    if (!isOpen) {
+      setError(null);
+      setEntryMode("MANUAL");
+      setPreviewImage(null);
+      setScannedItems([]);
+      setOcrLoading(false);
+      return;
     }
+
+    setType(initialType);
+    setDate(format(new Date(), "yyyy-MM-dd"));
+    setError(null);
+
+    const ctrl = new AbortController();
+    fetch("/api/finance/accounts", { signal: ctrl.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.success && Array.isArray(data.accounts)) {
+          const list: Account[] = data.accounts;
+          setAccounts(list);
+          setAccountId((prev) =>
+            prev && list.some((a) => a.id === prev) ? prev : list[0]?.id || ""
+          );
+          setToAccountId((prev) => {
+            if (prev && list.some((a) => a.id === prev)) return prev;
+            return list[1]?.id || "";
+          });
+        }
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
   }, [isOpen, initialType]);
 
-  // Update default subcategory when category changes
+  // When switching to TRANSFER, ensure both source & destination accounts are explicitly populated
   useEffect(() => {
-    const meta = getCategoryMeta(category);
+    if (type !== "TRANSFER" || accounts.length === 0) return;
+    if (!accountId) setAccountId(accounts[0].id);
+    if (!toAccountId || toAccountId === accountId) {
+      const alt = accounts.find((a) => a.id !== (accountId || accounts[0].id));
+      setToAccountId(alt?.id || "");
+    }
+  }, [type, accounts, accountId, toAccountId]);
+
+  // Update default subcategory when category or type changes
+  useEffect(() => {
+    const activeCat = type === "INCOME" ? "Salary & Income" : category;
+    const meta = getCategoryMeta(activeCat);
     if (meta.subCategories && meta.subCategories.length > 0) {
       setSubCategory(meta.subCategories[0]);
     } else {
       setSubCategory("General");
     }
-  }, [category]);
+  }, [category, type]);
 
   // Close modal on Escape
   useEffect(() => {
@@ -102,14 +118,24 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   if (!isOpen) return null;
 
   const processImageFile = (file: File) => {
+    if (file.size > 3 * 1024 * 1024) {
+      setError("Receipt image is larger than 3 MB. Please crop or use a smaller photo.");
+      return;
+    }
+
     setError(null);
     setOcrLoading(true);
     setEntryMode("OCR");
 
     const reader = new FileReader();
+    reader.onerror = () => {
+      setOcrLoading(false);
+      setError("Failed to read receipt image file.");
+    };
     reader.onload = async () => {
-      const base64Data = (reader.result as string).split(",")[1];
-      setPreviewImage(reader.result as string);
+      const raw = String(reader.result || "");
+      const base64Data = raw.includes(",") ? raw.split(",")[1] : raw;
+      setPreviewImage(raw);
 
       try {
         const res = await fetch("/api/ai/ocr-receipt", {
@@ -121,17 +147,21 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
           }),
         });
 
-        const data = await res.json();
-        if (data.success && data.receipt) {
+        const data = await res.json().catch(() => null);
+        if (res.ok && data?.success && data.receipt) {
           setAmount(String(data.receipt.totalAmount || ""));
           setDescription(data.receipt.merchant || "Scanned Receipt");
-          if (data.receipt.category) setCategory(data.receipt.category);
-          if (data.receipt.date) setDate(data.receipt.date);
-          if (data.receipt.items) setScannedItems(data.receipt.items);
+          if (data.receipt.category && CATEGORY_DEFINITIONS[data.receipt.category]) {
+            setCategory(data.receipt.category);
+          }
+          if (data.receipt.date && /^\d{4}-\d{2}-\d{2}$/.test(data.receipt.date)) {
+            setDate(data.receipt.date);
+          }
+          if (Array.isArray(data.receipt.items)) setScannedItems(data.receipt.items);
           setType("EXPENSE");
-          setEntryMode("MANUAL"); // Switch back to manual review with filled data
+          setEntryMode("MANUAL");
         } else {
-          setError(data.error || "Could not extract receipt data.");
+          setError(data?.error || "Could not extract receipt data.");
         }
       } catch (err: any) {
         setError(err.message || "Failed to scan receipt image.");
@@ -144,6 +174,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
     processImageFile(file);
   };
@@ -170,9 +201,19 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       return;
     }
 
-    if (type === "TRANSFER" && accountId === toAccountId) {
-      setError("Source and destination accounts must be different for transfer");
-      return;
+    if (type === "TRANSFER") {
+      if (accounts.length < 2) {
+        setError("You need at least 2 active accounts to create a transfer.");
+        return;
+      }
+      if (!accountId || !toAccountId) {
+        setError("Please select both source and destination accounts.");
+        return;
+      }
+      if (accountId === toAccountId) {
+        setError("Source and destination accounts must be different for transfer.");
+        return;
+      }
     }
 
     setIsSubmitting(true);
@@ -239,6 +280,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       aria-modal="true"
       aria-labelledby="add-tx-modal-title"
       onPaste={handleModalPaste}
+      onClick={(e) => e.target === e.currentTarget && onClose()}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
     >
       <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-[#111827] p-5 sm:p-6 shadow-2xl max-h-[90vh] overflow-y-auto">

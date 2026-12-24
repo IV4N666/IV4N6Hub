@@ -1,5 +1,8 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { AIParsedExpense } from "./types";
+import { CATEGORY_DEFINITIONS } from "./category-meta";
+import { DEFAULT_CURRENCY } from "./constants";
+import { getMytTodayString } from "./date-utils";
 
 export interface OCRReceiptResult {
   merchant: string;
@@ -12,43 +15,10 @@ export interface OCRReceiptResult {
   notes?: string;
 }
 
-export interface SmartIntentResult {
-  type: "EXPENSE" | "INCOME" | "TRANSFER" | "TODO" | "NOTE";
-  title: string;
-  details: string;
-  amount?: number;
-  category?: string;
-  currency?: string;
-  dueDate?: string;
-  priority?: "HIGH" | "MEDIUM" | "LOW";
-}
+const STANDARD_CATEGORIES = Object.keys(CATEGORY_DEFINITIONS);
 
-const STANDARD_CATEGORIES = [
-  "Food & Dining",
-  "Transport & Fuel",
-  "Shopping & Groceries",
-  "Bills & Utilities",
-  "Entertainment & Leisure",
-  "Gambling & Lottery",
-  "Healthcare & Medical",
-  "Housing & Rent",
-  "Salary & Income",
-  "Investments & Savings",
-  "Travel & Holiday",
-  "Education",
-  "Other",
-];
-
-export function getTodayDateString(timeZone = "Asia/Kuala_Lumpur"): string {
-  try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date());
-  } catch {
-    const d = new Date();
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${year}-${month}-${day}`;
-  }
+export function getTodayDateString(): string {
+  return getMytTodayString();
 }
 
 export function cleanJsonText(raw: string): string {
@@ -82,10 +52,9 @@ export function repairAndParseJson<T = any>(raw: string): T {
     return JSON.parse(text);
   } catch {}
 
-  // 2. Repair truncated JSON (e.g. cut off inside transactions: [...])
-  const lastBrace = text.lastIndexOf("}");
-  if (lastBrace !== -1) {
-    let candidate = text.substring(0, lastBrace + 1).trim();
+  // Helper: close any open string/object/array using an exact LIFO stack
+  const closeWithStack = (src: string): string => {
+    let candidate = src.trim();
     if (candidate.startsWith("```json")) candidate = candidate.substring(7).trim();
     else if (candidate.startsWith("```")) candidate = candidate.substring(3).trim();
 
@@ -96,10 +65,7 @@ export function repairAndParseJson<T = any>(raw: string): T {
 
     let inString = false;
     let escapes = 0;
-    let openB = 0;
-    let closeB = 0;
-    let openC = 0;
-    let closeC = 0;
+    const stack: string[] = [];
 
     for (let i = 0; i < candidate.length; i++) {
       const ch = candidate[i];
@@ -112,22 +78,35 @@ export function repairAndParseJson<T = any>(raw: string): T {
       }
       escapes = 0;
       if (!inString) {
-        if (ch === "[") openB++;
-        else if (ch === "]") closeB++;
-        else if (ch === "{") openC++;
-        else if (ch === "}") closeC++;
+        if (ch === "[") stack.push("]");
+        else if (ch === "{") stack.push("}");
+        else if ((ch === "]" || ch === "}") && stack[stack.length - 1] === ch) {
+          stack.pop();
+        }
       }
     }
 
-    if (openB > closeB) {
-      candidate += "]".repeat(openB - closeB);
+    if (inString) {
+      if (escapes % 2 === 1) candidate = candidate.slice(0, -1);
+      candidate += '"';
     }
-    if (openC > closeC) {
-      candidate += "}".repeat(openC - closeC);
+    candidate = candidate.replace(/,\s*$/, "");
+    while (stack.length > 0) {
+      candidate += stack.pop();
     }
+    return candidate;
+  };
 
+  // 2a. Try closing truncated JSON directly (handles mid-string/first-object cutoff)
+  try {
+    return JSON.parse(closeWithStack(cleaned));
+  } catch {}
+
+  // 2b. Repair truncated JSON by rolling back to the last complete `}`
+  const lastBrace = text.lastIndexOf("}");
+  if (lastBrace !== -1) {
     try {
-      return JSON.parse(candidate);
+      return JSON.parse(closeWithStack(text.substring(0, lastBrace + 1)));
     } catch {}
   }
 
@@ -154,29 +133,27 @@ export function repairAndParseJson<T = any>(raw: string): T {
 // Dynamic in-memory set to permanently blacklist models that return 404 / no longer available
 const dynamicDeprecatedModels = new Set<string>();
 
-// Check if a model is deprecated, shut down, or unsupported for generateContent
+// Check if a model is genuinely retired/deprecated (keep active gemini-2.5-* and gemini-3-*!)
 export function isModelDeprecated(name: string): boolean {
   if (!name) return true;
   const clean = name.replace(/^models\//, "").toLowerCase();
   if (dynamicDeprecatedModels.has(clean) || dynamicDeprecatedModels.has(name.toLowerCase())) return true;
   return (
-    clean.startsWith("gemini-1.") ||
-    clean.startsWith("gemini-2.") ||
+    clean.startsWith("gemini-1.0") ||
+    clean.startsWith("gemini-1.5") ||
     clean === "gemini-pro" ||
+    clean === "gemini-pro-vision" ||
     clean.includes("bison")
   );
 }
 
-// Prioritized list of active, supported Gemini models (optimized for fast Free Tier & $10 monthly credit efficiency)
+// Verified active Google Gemini API models (fast Flash first for $10 credit & Free Tier efficiency)
 export const CANDIDATE_MODELS = [
-  "gemini-3.5-flash-lite",
-  "gemini-3.5-flash",
-  "gemini-3.8-flash",
-  "gemini-4-hydrogen",
-  "gemini-3.1-pro-preview",
-  "gemini-3.7-flash",
-  "gemini-3.1-flash-lite",
+  "gemini-2.5-flash-lite",
+  "gemini-2.5-flash",
+  "gemini-2.5-pro",
   "gemini-3-flash-preview",
+  "gemini-3.1-pro-preview",
 ];
 
 export interface GeminiCreditUsageStats {
@@ -191,7 +168,6 @@ export interface GeminiCreditUsageStats {
   lastCallAt: string;
 }
 
-// Track monthly token & $10 credit consumption in memory + persisted via Note (__SYSTEM_AI_CREDIT_TRACKER__)
 function getCurrentMonthKey(): string {
   return getTodayDateString().slice(0, 7);
 }
@@ -204,7 +180,7 @@ let inMemoryUsage: GeminiCreditUsageStats = {
   totalCalls: 0,
   totalPromptTokens: 0,
   totalCandidateTokens: 0,
-  lastModelUsed: "gemini-4-hydrogen",
+  lastModelUsed: "gemini-2.5-flash",
   lastCallAt: new Date().toISOString(),
 };
 
@@ -213,8 +189,7 @@ export function estimateCallCostUsd(
   promptTokens: number,
   candidateTokens: number
 ): number {
-  const isPro = modelName.toLowerCase().includes("pro") || modelName.toLowerCase().includes("argon") || modelName.toLowerCase().includes("carbon");
-  // Standard Tier-1 pricing per 1M tokens: Flash/Hydrogen ~$0.15 in / $0.60 out; Pro ~$1.25 in / $5.00 out
+  const isPro = modelName.toLowerCase().includes("pro");
   const inputRatePerM = isPro ? 1.25 : 0.15;
   const outputRatePerM = isPro ? 5.0 : 0.60;
   const cost = (promptTokens / 1_000_000) * inputRatePerM + (candidateTokens / 1_000_000) * outputRatePerM;
@@ -239,6 +214,31 @@ export function getInMemoryCreditUsage(): GeminiCreditUsageStats {
   return inMemoryUsage;
 }
 
+export async function getPersistedCreditUsage(): Promise<GeminiCreditUsageStats> {
+  const fallback = getInMemoryCreditUsage();
+  if (!process.env.DATABASE_URL) return fallback;
+  try {
+    const { db } = await import("@/lib/db");
+    const row = await db.aiUsage.findUnique({ where: { month: fallback.month } });
+    if (!row) return fallback;
+    const spend = Number(row.estimatedCostUsd.toString());
+    const safeSpend = Number.isFinite(spend) ? Number(spend.toFixed(5)) : 0;
+    return {
+      month: row.month,
+      monthlyCreditLimitUsd: 10.0,
+      estimatedSpendUsd: safeSpend,
+      remainingCreditUsd: Number(Math.max(0, 10.0 - safeSpend).toFixed(4)),
+      totalCalls: row.callCount,
+      totalPromptTokens: row.promptTokens,
+      totalCandidateTokens: row.outputTokens,
+      lastModelUsed: row.lastModel || fallback.lastModelUsed,
+      lastCallAt: row.updatedAt.toISOString(),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 export function recordGeminiTokenUsage(
   modelName: string,
   promptTokens = 450,
@@ -253,6 +253,34 @@ export function recordGeminiTokenUsage(
   stats.remainingCreditUsd = Number(Math.max(0, stats.monthlyCreditLimitUsd - stats.estimatedSpendUsd).toFixed(4));
   stats.lastModelUsed = modelName;
   stats.lastCallAt = new Date().toISOString();
+
+  // Persist atomically to PostgreSQL AiUsage so counts survive Vercel cold starts
+  if (process.env.DATABASE_URL) {
+    const monthKey = stats.month;
+    void import("@/lib/db")
+      .then(({ db }) =>
+        db.aiUsage.upsert({
+          where: { month: monthKey },
+          create: {
+            month: monthKey,
+            callCount: 1,
+            promptTokens,
+            outputTokens: candidateTokens,
+            estimatedCostUsd: cost,
+            lastModel: modelName,
+          },
+          update: {
+            callCount: { increment: 1 },
+            promptTokens: { increment: promptTokens },
+            outputTokens: { increment: candidateTokens },
+            estimatedCostUsd: { increment: cost },
+            lastModel: modelName,
+          },
+        })
+      )
+      .catch(() => {});
+  }
+
   return stats;
 }
 
@@ -280,12 +308,10 @@ export async function resolveWorkingModel(apiKey: string): Promise<string> {
   }
 
   try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
-      {
-        signal: AbortSignal.timeout(5000),
-      }
-    );
+    const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
+      headers: { "x-goog-api-key": apiKey },
+      signal: AbortSignal.timeout(5000),
+    });
 
     if (res.ok) {
       const data = await res.json();
@@ -330,29 +356,27 @@ export async function resolveWorkingModel(apiKey: string): Promise<string> {
     console.warn("[Gemini] Unable to fetch model list from Google API, using default fallback:", err);
   }
 
-  // Default to gemini-2.5-flash
-  return "gemini-3.1-pro-preview";
+  return "gemini-2.5-flash";
 }
 
 /**
- * Executes a Gemini model.generateContent call with automatic model failover.
- * If the current model returns 404 (deprecated / not found), it automatically retries
- * with the next supported candidate model from CANDIDATE_MODELS.
+ * Executes a Gemini model.generateContent call with bounded failover and clean timeout cleanup.
  */
 export async function generateContentWithFallback(
   genAI: GoogleGenerativeAI,
   apiKey: string,
   contents: any,
-  generationConfig?: any
+  generationConfig?: any,
+  options?: { skipUsageRecord?: boolean }
 ) {
   const resolvedModel = await resolveWorkingModel(apiKey);
 
-  // Active models trial queue (try up to top 4 fastest models to avoid long cascading delays)
+  // Cap failover to 3 models so worst-case latency never explodes past Vercel limits
   const fullQueue = [
     resolvedModel,
     ...CANDIDATE_MODELS.filter((m) => m !== resolvedModel),
   ].filter((m) => !isModelDeprecated(m));
-  const trialQueue = fullQueue.slice(0, 6);
+  const trialQueue = fullQueue.slice(0, 3);
 
   let lastError: any = null;
 
@@ -362,101 +386,93 @@ export async function generateContentWithFallback(
     const { timeoutMs: customTimeout, ...cleanConfig } = generationConfig || {};
     const mergedConfig = {
       ...cleanConfig,
-      maxOutputTokens: cleanConfig?.maxOutputTokens || 800,
+      maxOutputTokens: cleanConfig?.maxOutputTokens || 1024,
     };
-    const timeoutMs = customTimeout || 8000;
-    const createTimeout = () =>
-      new Promise((_, reject) => {
-        const timer = setTimeout(() => {
-          reject(new Error(`Timeout: Gemini model '${modelName}' took more than ${timeoutMs / 1000}s to reply`));
-        }, timeoutMs);
-        (timer as any).unref?.();
-      });
+    const timeoutMs = customTimeout || 12000;
+
+    const runWithTimeout = async (targetModel: any) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return (await Promise.race([
+          targetModel.generateContent(contents),
+          new Promise((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error(`Timeout: Gemini model '${modelName}' exceeded ${timeoutMs / 1000}s`)),
+              timeoutMs
+            );
+            (timer as any).unref?.();
+          }),
+        ])) as any;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    const recordResult = (res: any) => {
+      setCachedModel(apiKey, modelName);
+      res.model = modelName;
+      if (!options?.skipUsageRecord) {
+        try {
+          const usageMeta = res?.response?.usageMetadata;
+          recordGeminiTokenUsage(
+            modelName,
+            Number(usageMeta?.promptTokenCount) || 500,
+            Number(usageMeta?.candidatesTokenCount) || 220
+          );
+        } catch {}
+      }
+      return res;
+    };
 
     try {
-      const model = genAI.getGenerativeModel({
-        model: modelName,
-        generationConfig: mergedConfig,
-      });
-
-      const result = (await Promise.race([
-        model.generateContent(contents),
-        createTimeout(),
-      ])) as any;
-
-      // Successfully processed! Cache this model as working
-      setCachedModel(apiKey, modelName);
-      result.model = modelName;
-      try {
-        const usageMeta = result?.response?.usageMetadata;
-        const pTokens = Number(usageMeta?.promptTokenCount) || 500;
-        const cTokens = Number(usageMeta?.candidatesTokenCount) || 220;
-        recordGeminiTokenUsage(modelName, pTokens, cTokens);
-      } catch {}
-      return result;
+      const model = genAI.getGenerativeModel({ model: modelName, generationConfig: mergedConfig });
+      return recordResult(await runWithTimeout(model));
     } catch (err: any) {
       lastError = err;
       const errMsg = (err?.message || String(err)).toLowerCase();
 
-      // Non-retryable document error: PDF is empty or password-protected
       if (errMsg.includes("the document has no pages") || errMsg.includes("has no pages")) {
         throw new Error(
-          "🔒 无法读取该 PDF 账单的页面内容（The document has no pages）。\n\n这通常是因为：\n1. 该 PDF 设置了加密/打开密码（Touch 'n Go 账单通常默认绑定了身份证号或出生年月日密码），AI 无法穿透密码读取页面。\n2. 该文件在导出或传输时可能格式受损或无实际页面。\n\n💡 极速解决方案（推荐）：\n👉 直接在手机上打开账单，截屏（Screenshot）流水明细图片，然后点击回形针 📎 发送截图给我，AI 会立即为您秒级对账！\n👉 或者在电脑/手机上用浏览器打开 PDF 输入密码，点击「打印」并选择「另存为 PDF（无密码版）」后再上传。"
+          "🔒 无法读取该 PDF 账单的页面内容（可能是加密/带密码保护的 PDF）。建议截屏流水图片直接发送，或在浏览器打印另存为无密码 PDF 后再上传。"
         );
       }
 
-      // If model is 404, 400 (invalid model), or retired / no longer available, blacklist it
+      // Retry without responseMimeType BEFORE ever blacklisting
+      if (errMsg.includes("400") && errMsg.includes("invalid argument") && mergedConfig?.responseMimeType) {
+        try {
+          const { responseMimeType: _, ...noMimeConfig } = mergedConfig;
+          const retryModel = genAI.getGenerativeModel({ model: modelName, generationConfig: noMimeConfig });
+          return recordResult(await runWithTimeout(retryModel));
+        } catch {
+          // Fall through to candidate failover
+        }
+      }
+
+      // Only permanently blacklist genuinely missing/unsupported models (never generic 400 user-input errors)
       if (
         errMsg.includes("404") ||
         errMsg.includes("no longer available") ||
         errMsg.includes("not found") ||
-        errMsg.includes("is not supported for generatecontent") ||
-        (errMsg.includes("400") && (errMsg.includes("invalid argument") || errMsg.includes("not supported")))
+        errMsg.includes("is not supported for generatecontent")
       ) {
         dynamicDeprecatedModels.add(modelName.toLowerCase());
         modelCache.delete(apiKey);
       }
 
-      // Check if this error is retryable (timeout, 404, 400, model deprecated/not found, 503, 429)
       const isRetryableError =
         errMsg.includes("timeout") ||
         errMsg.includes("404") ||
-        errMsg.includes("400") ||
-        errMsg.includes("invalid argument") ||
         errMsg.includes("not found") ||
         errMsg.includes("no longer available") ||
         errMsg.includes("is not supported for generatecontent") ||
         errMsg.includes("503") ||
         errMsg.includes("429");
 
-      // If it's a 400 with invalid argument and responseMimeType was set, retry this same model without responseMimeType
-      if (errMsg.includes("400") && errMsg.includes("invalid argument") && mergedConfig?.responseMimeType) {
-        try {
-          const { responseMimeType, ...noMimeConfig } = mergedConfig;
-          const retryModel = genAI.getGenerativeModel({
-            model: modelName,
-            generationConfig: noMimeConfig,
-          });
-          const retryResult = (await Promise.race([
-            retryModel.generateContent(contents),
-            createTimeout(),
-          ])) as any;
-          setCachedModel(apiKey, modelName);
-          retryResult.model = modelName;
-          return retryResult;
-        } catch (innerErr) {
-          // If still fails, proceed to next candidate
-        }
-      }
-
       if (isRetryableError) {
-        console.warn(
-          `[Gemini Fallback] Model '${modelName}' delayed/unavailable (${errMsg}), quickly trying next candidate...`
-        );
+        console.warn(`[Gemini Fallback] Model '${modelName}' failed (${errMsg}), trying next candidate...`);
         continue;
       }
 
-      // Rethrow quota, permission or safety errors immediately
       throw err;
     }
   }
@@ -592,7 +608,8 @@ function normalizeParsedItem(
     const found = accounts.find((a) => a.id === matchedAccountId);
     if (found) matchedAccountName = found.name;
     else matchedAccountId = null;
-  } else if (matchedAccountName) {
+  }
+  if (!matchedAccountId && matchedAccountName) {
     const byName = accounts.find(
       (a) => a.name.toLowerCase() === String(matchedAccountName).toLowerCase()
     );
@@ -608,7 +625,8 @@ function normalizeParsedItem(
     const foundTo = accounts.find((a) => a.id === matchedToAccountId);
     if (foundTo) matchedToAccountName = foundTo.name;
     else matchedToAccountId = null;
-  } else if (matchedToAccountName) {
+  }
+  if (!matchedToAccountId && matchedToAccountName) {
     const byName = accounts.find(
       (a) => a.name.toLowerCase() === String(matchedToAccountName).toLowerCase()
     );
@@ -842,7 +860,7 @@ export async function parseReceiptImageWithAI(
   imageBase64: string,
   mimeType = "image/jpeg",
   userApiKey?: string,
-  defaultCurrency = "USD"
+  defaultCurrency = DEFAULT_CURRENCY
 ): Promise<OCRReceiptResult> {
   const apiKey = userApiKey || process.env.GEMINI_API_KEY;
 
@@ -860,36 +878,29 @@ Standard Categories: ${STANDARD_CATEGORIES.join(", ")}
 
 Extract and return ONLY a JSON object:
 {
-  "merchant": string (store, restaurant, or vendor name, e.g. "Costco Wholesale", "Starbucks"),
-  "totalAmount": number (final total grand amount paid),
-  "currency": string (e.g. "USD", "MYR", "SGD", "EUR", "CNY"),
-  "date": string (ISO YYYY-MM-DD if found on receipt, else default to ${today}),
-  "category": string (best matching category from standard categories list),
-  "tax": number (sales tax or VAT amount if itemized, else 0),
-  "items": [
-    {
-      "name": string (product/service item name),
-      "price": number (item cost),
-      "quantity": number (quantity purchased)
-    }
-  ],
-  "notes": string (brief description of the transaction)
+  "merchant": string,
+  "totalAmount": number,
+  "currency": string,
+  "date": string (YYYY-MM-DD, default ${today}),
+  "category": string (from standard categories list),
+  "tax": number,
+  "items": [{ "name": string, "price": number, "quantity": number }],
+  "notes": string
 }`;
 
   const cleanMime = (mimeType || "image/jpeg").split(";")[0].trim();
-  const imagePart = {
-    inlineData: {
-      data: imageBase64,
-      mimeType: cleanMime,
-    },
-  };
-
-  const result = await generateContentWithFallback(genAI, apiKey, [prompt, imagePart], {
-    responseMimeType: "application/json",
-    temperature: 0.1,
-  });
-  const responseText = cleanJsonText(result.response.text());
-  const parsed = JSON.parse(responseText);
+  const result = await generateContentWithFallback(
+    genAI,
+    apiKey,
+    [prompt, { inlineData: { data: imageBase64, mimeType: cleanMime } }],
+    {
+      responseMimeType: "application/json",
+      temperature: 0.1,
+      maxOutputTokens: 2048,
+      timeoutMs: 25000,
+    }
+  );
+  const parsed = repairAndParseJson<any>(result.response.text());
 
   return {
     merchant: parsed.merchant || "Receipt Store",
@@ -900,83 +911,6 @@ Extract and return ONLY a JSON object:
     items: Array.isArray(parsed.items) ? parsed.items : [],
     tax: Number(parsed.tax) || 0,
     notes: parsed.notes || `Scanned receipt from ${parsed.merchant || "merchant"}`,
-  };
-}
-
-// Multi-intent AI Parser (Routes to Expense, Todo Task, or Note)
-export async function parseSmartVoiceIntent(
-  text: string,
-  userApiKey?: string,
-  defaultCurrency = "USD"
-): Promise<SmartIntentResult> {
-  const apiKey = userApiKey || process.env.GEMINI_API_KEY;
-  const today = getTodayDateString();
-
-  if (apiKey) {
-    try {
-      const genAI = new GoogleGenerativeAI(apiKey);
-      const prompt = `Analyze user speech/text input and classify its intent into one of:
-1. "EXPENSE" - spending money or buying goods
-2. "INCOME" - receiving money/salary
-3. "TODO" - a task, action item, reminder, or to-do
-4. "NOTE" - a quick thought, idea, password memo, note, or reference
-
-Input: "${text}"
-Current Date: ${today}
-Default Currency: ${defaultCurrency}
-
-Return ONLY JSON:
-{
-  "type": "EXPENSE" | "INCOME" | "TODO" | "NOTE",
-  "title": string (clean concise title/summary),
-  "details": string (full description),
-  "amount": number (if expense/income, else 0),
-  "category": string (e.g. "Food & Dining", "Work", "Idea", "Personal"),
-  "currency": string (e.g. "${defaultCurrency}"),
-  "dueDate": string (ISO YYYY-MM-DD if todo has a deadline, else null),
-  "priority": "HIGH" | "MEDIUM" | "LOW" (for todos)
-}`;
-
-      const result = await generateContentWithFallback(genAI, apiKey, prompt, {
-        responseMimeType: "application/json",
-        temperature: 0.1,
-      });
-      const responseText = cleanJsonText(result.response.text());
-      const parsed = JSON.parse(responseText);
-      return parsed;
-    } catch (err) {
-      console.warn("Smart intent API error, fallback:", err);
-    }
-  }
-
-  // Basic Heuristic Intent Fallback
-  const lower = text.toLowerCase();
-  if (lower.includes("remind") || lower.includes("todo") || lower.includes("task") || lower.includes("need to")) {
-    return {
-      type: "TODO",
-      title: text.length > 30 ? text.substring(0, 27) + "..." : text,
-      details: text,
-      priority: lower.includes("urgent") || lower.includes("important") ? "HIGH" : "MEDIUM",
-    };
-  }
-
-  const exp = fallbackHeuristicParser(text, defaultCurrency);
-  if (exp.amount > 0) {
-    return {
-      type: exp.type,
-      title: exp.description,
-      details: text,
-      amount: exp.amount,
-      category: exp.category,
-      currency: exp.currency,
-    };
-  }
-
-  return {
-    type: "NOTE",
-    title: text.length > 30 ? text.substring(0, 27) + "..." : text,
-    details: text,
-    category: "General",
   };
 }
 
@@ -1016,16 +950,10 @@ function fallbackHeuristicParser(
     };
   }
 
-  // 0.5 Check Cancel / Undo Intent
+  // 0.5 Check Cancel / Undo Intent (only when message is an actual undo command, not e.g. "取消订餐退款 30")
   if (
-    lower.includes("cancel") ||
-    lower.includes("undo") ||
-    lower.includes("delete last") ||
-    text.includes("取消") ||
-    text.includes("撤销") ||
-    text.includes("删掉刚才") ||
-    text.includes("不要记") ||
-    text.includes("不用记")
+    /^(cancel|undo|delete last)\b/i.test(lower.trim()) ||
+    /^(取消刚刚|撤销|删掉刚才|不要记|不用记)/.test(text.trim())
   ) {
     let target: "TRANSACTION" | "TODO" | "NOTE" | "LAST" = "LAST";
     if (lower.includes("todo") || lower.includes("task") || text.includes("待办") || text.includes("任务")) {
@@ -1105,11 +1033,15 @@ function fallbackHeuristicParser(
     };
   }
 
-  // 3. Amount extraction
-  const amountMatch = text.match(/[$€£¥]?\s*(\d+(?:[.,]\d{1,2})?)\s*(?:rm|myr|usd|sgd|bucks|dollars|ringgit|块|元)?/i);
+  // 3. Amount extraction (strip ISO dates and thousands commas first; prefer currency-prefixed or last number)
+  const sanitizedForAmount = text.replace(/\b\d{4}-\d{2}-\d{2}\b/g, " ").replace(/(\d),(\d{3})\b/g, "$1$2");
+  const prefixedMatch = sanitizedForAmount.match(/(?:rm|myr|usd|sgd|eur|gbp|[$€£¥])\s*(\d+(?:\.\d{1,2})?)/i);
+  const allNums = sanitizedForAmount.match(/\b(\d+(?:\.\d{1,2})?)\b/g);
   let amount = 0;
-  if (amountMatch && amountMatch[1]) {
-    amount = parseFloat(amountMatch[1].replace(",", "."));
+  if (prefixedMatch?.[1]) {
+    amount = parseFloat(prefixedMatch[1]);
+  } else if (allNums && allNums.length > 0) {
+    amount = parseFloat(allNums[allNums.length - 1]);
   }
 
   // Check matched account
@@ -1197,11 +1129,11 @@ function fallbackHeuristicParser(
     text.includes("收入");
 
   let currency = defaultCurrency;
-  if (lower.includes("rm") || lower.includes("myr") || lower.includes("ringgit") || text.includes("令吉")) currency = "MYR";
-  else if (lower.includes("sgd") || lower.includes("s$")) currency = "SGD";
-  else if (lower.includes("eur") || lower.includes("€")) currency = "EUR";
-  else if (lower.includes("gbp") || lower.includes("£")) currency = "GBP";
-  else if (lower.includes("usd") || lower.includes("$")) currency = "USD";
+  if (/\b(rm|myr|ringgit)\b/i.test(lower) || text.includes("令吉")) currency = "MYR";
+  else if (/\bsgd\b/i.test(lower) || lower.includes("s$")) currency = "SGD";
+  else if (/\beur\b/i.test(lower) || lower.includes("€")) currency = "EUR";
+  else if (/\bgbp\b/i.test(lower) || lower.includes("£")) currency = "GBP";
+  else if (/\busd\b/i.test(lower) || lower.includes("$")) currency = "USD";
 
   let category = "Other";
   if (isIncome) {
@@ -1426,12 +1358,13 @@ Return ONLY a valid JSON object matching this schema:
     cleanMime = "application/pdf";
   }
 
-  // 2.5 Pre-check for PDF encryption/password protection
+  // 2.5 Pre-check for PDF encryption/password protection (inspect BOTH head 64KB and trailer 64KB)
   if (cleanMime === "application/pdf") {
     try {
       const buffer = Buffer.from(cleanBase64, "base64");
-      const rawText = buffer.slice(0, 100000).toString("latin1");
-      if (rawText.includes("/Encrypt")) {
+      const headText = buffer.slice(0, 65536).toString("latin1");
+      const tailText = buffer.length > 65536 ? buffer.slice(buffer.length - 65536).toString("latin1") : "";
+      if (/\/Encrypt\b/.test(headText) || /\/Encrypt\b/.test(tailText)) {
         throw new Error(
           "🔒 检测到该 PDF 账单包含加密密码保护（Touch 'n Go 账单默认绑定了您的身份证号或出生年月日密码），AI 无法直接读取受密码保护的内容。\n\n💡 极速解决方案（推荐）：\n👉 直接在手机上打开该账单，截屏（Screenshot）流水记录图片，然后点击回形针 📎 发送截图给我，AI 会以极高准确率为您秒级自动对账！\n👉 或者在电脑/手机上用浏览器打开 PDF 输入密码，选择「打印 -> 另存为 PDF（无密码版）」后再上传。"
         );

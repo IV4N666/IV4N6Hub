@@ -14,10 +14,43 @@ import {
   CartesianGrid,
   AreaChart,
   Area,
-  Legend,
 } from "recharts";
 import { MonthlyStats, YearlyStats } from "@/lib/types";
 import { formatCurrency } from "@/lib/category-meta";
+import { getCurrencySymbol } from "@/lib/constants";
+
+function CustomPieTooltip({ active, payload, currency }: any) {
+  if (!active || !payload?.length) return null;
+  const data = payload[0].payload;
+  return (
+    <div className="rounded-xl border border-slate-700 bg-slate-900/95 p-3 shadow-xl">
+      <div className="flex items-center gap-2">
+        <span className="h-3 w-3 rounded-full" style={{ backgroundColor: data.color }} />
+        <span className="font-semibold text-white text-xs">{data.category}</span>
+      </div>
+      <div className="mt-1 text-sm font-bold text-slate-100">
+        {formatCurrency(data.total, currency)} ({data.percentage}%)
+      </div>
+    </div>
+  );
+}
+
+function CustomBarTooltip({ active, payload, label, currency }: any) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div className="rounded-xl border border-slate-700 bg-slate-900/95 p-3 shadow-xl text-xs">
+      <div className="font-semibold text-white mb-1.5">{label}</div>
+      {payload.map((item: any, idx: number) => (
+        <div key={idx} className="flex items-center justify-between gap-4 py-0.5">
+          <span style={{ color: item.color }} className="font-medium">
+            {item.name}:
+          </span>
+          <span className="font-bold text-white">{formatCurrency(item.value, currency)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 interface ExpenseChartsProps {
   monthly: MonthlyStats;
@@ -33,56 +66,11 @@ export const ExpenseCharts: React.FC<ExpenseChartsProps> = ({
   viewMode,
 }) => {
   const isMonthly = viewMode === "monthly";
-  const currencyPrefix = currency === "MYR" ? "RM" : currency === "SGD" ? "S$" : currency === "CNY" ? "¥" : "$";
+  const currencyPrefix = getCurrencySymbol(currency);
 
-  // Category data for Pie chart
   const categoryData = isMonthly
     ? monthly.categoryBreakdown
     : yearly.topExpenseCategories;
-
-  // Custom Pie Chart Tooltip
-  const CustomPieTooltip = ({ active, payload }: any) => {
-    if (active && payload && payload.length) {
-      const data = payload[0].payload;
-      return (
-        <div className="rounded-xl border border-slate-700 bg-slate-900/90 p-3 shadow-xl backdrop-blur-md">
-          <div className="flex items-center gap-2">
-            <span
-              className="h-3 w-3 rounded-full"
-              style={{ backgroundColor: data.color }}
-            />
-            <span className="font-semibold text-white text-xs">{data.category}</span>
-          </div>
-          <div className="mt-1 text-sm font-bold text-slate-100">
-            {formatCurrency(data.total, currency)} ({data.percentage}%)
-          </div>
-        </div>
-      );
-    }
-    return null;
-  };
-
-  // Custom Bar Chart Tooltip
-  const CustomBarTooltip = ({ active, payload, label }: any) => {
-    if (active && payload && payload.length) {
-      return (
-        <div className="rounded-xl border border-slate-700 bg-slate-900/90 p-3 shadow-xl backdrop-blur-md text-xs">
-          <div className="font-semibold text-white mb-1.5">{label}</div>
-          {payload.map((item: any, idx: number) => (
-            <div key={idx} className="flex items-center justify-between gap-4 py-0.5">
-              <span style={{ color: item.color }} className="font-medium">
-                {item.name}:
-              </span>
-              <span className="font-bold text-white">
-                {formatCurrency(item.value, currency)}
-              </span>
-            </div>
-          ))}
-        </div>
-      );
-    }
-    return null;
-  };
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -124,7 +112,7 @@ export const ExpenseCharts: React.FC<ExpenseChartsProps> = ({
                     <Cell key={`cell-${index}`} fill={entry.color} stroke="#0f172a" strokeWidth={2} />
                   ))}
                 </Pie>
-                <Tooltip content={<CustomPieTooltip />} />
+                <Tooltip content={<CustomPieTooltip currency={currency} />} />
               </PieChart>
             </ResponsiveContainer>
           </div>
@@ -187,9 +175,9 @@ export const ExpenseCharts: React.FC<ExpenseChartsProps> = ({
                   </linearGradient>
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.4} />
-                <XAxis dataKey="day" stroke="#64748b" tickLine={false} textAnchor="end" fontSize={11} />
+                <XAxis dataKey="day" stroke="#64748b" tickLine={false} fontSize={11} />
                 <YAxis stroke="#64748b" tickLine={false} fontSize={11} tickFormatter={(v) => `${currencyPrefix}${v}`} />
-                <Tooltip content={<CustomBarTooltip />} />
+                <Tooltip content={<CustomBarTooltip currency={currency} />} />
                 <Area
                   type="monotone"
                   dataKey="expense"
@@ -214,7 +202,7 @@ export const ExpenseCharts: React.FC<ExpenseChartsProps> = ({
                 <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.4} />
                 <XAxis dataKey="shortName" stroke="#64748b" tickLine={false} fontSize={11} />
                 <YAxis stroke="#64748b" tickLine={false} fontSize={11} tickFormatter={(v) => `${currencyPrefix}${v}`} />
-                <Tooltip content={<CustomBarTooltip />} />
+                <Tooltip content={<CustomBarTooltip currency={currency} />} />
                 <Bar dataKey="income" name="Income" fill="#22c55e" radius={[4, 4, 0, 0]} maxBarSize={30} />
                 <Bar dataKey="expense" name="Expense" fill="#ef4444" radius={[4, 4, 0, 0]} maxBarSize={30} />
               </BarChart>

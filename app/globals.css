@@ -47,26 +47,18 @@ body {
   background: rgba(100, 116, 139, 0.6);
 }
 
-/* Cyber Grid Pattern */
-.bg-cyber-grid {
-  background-image: radial-gradient(rgba(148, 163, 184, 0.12) 1px, transparent 1px);
-  background-size: 32px 32px;
-}
-
-/* Radial Vignette */
-.bg-radial-vignette {
-  background: radial-gradient(circle at 50% 50%, transparent 20%, #090d16 90%);
-}
-
-/* Surface helpers (solid high-contrast dark surfaces, Option A) */
-.glass-panel {
-  background: #0f172a;
-  border: 1px solid #1e293b;
-}
-
+/* Surface helpers (solid high-contrast dark surfaces) */
 .glass-card {
   background: #111827;
   border: 1px solid #1e293b;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.animate-fadeIn {
+  animation: fadeIn 0.15s ease-out;
 }
 
 .glass-card-hover {

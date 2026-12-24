@@ -22,7 +22,80 @@ import {
   Settings,
 } from "lucide-react";
 import { formatCurrency, getCategoryMeta, CATEGORY_DEFINITIONS } from "@/lib/category-meta";
+import { emitAppRefresh } from "@/lib/constants";
 import { ReconciliationCard, ReconciliationReportData } from "@/components/ai/ReconciliationCard";
+
+const CHAT_STORAGE_KEY = "iv4n6hub_ai_chat_v1";
+const MAX_STORED_MESSAGES = 40;
+const MAX_UPLOAD_BYTES = 3 * 1024 * 1024; // 3 MB raw (~4 MB base64, safely under Vercel 4.5 MB body limit)
+
+const makeId = () =>
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+
+const safeReadJson = async (res: Response): Promise<any> => {
+  try {
+    return await res.json();
+  } catch {
+    return null;
+  }
+};
+
+const readBlobAsBase64 = (blob: Blob): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const raw = String(reader.result || "");
+      resolve(raw.includes(",") ? raw.split(",")[1].trim() : raw.trim());
+    };
+    reader.onerror = () => reject(new Error("读取文件失败"));
+    reader.readAsDataURL(blob);
+  });
+
+const detectMimeType = (file: File): string => {
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith(".pdf")) return "application/pdf";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".csv")) return "text/csv";
+  if (lower.endsWith(".txt")) return "text/plain";
+  if (lower.endsWith(".json")) return "application/json";
+  return file.type || "application/octet-stream";
+};
+
+// Auto-compress large mobile receipt photos so they never hit the 4.5 MB request limit
+const compressImageIfNeeded = async (
+  file: File,
+  mimeType: string
+): Promise<{ base64: string; mimeType: string }> => {
+  if (!mimeType.startsWith("image/") || file.size <= 1.5 * 1024 * 1024) {
+    return { base64: await readBlobAsBase64(file), mimeType };
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("图片解码失败"));
+      el.src = objectUrl;
+    });
+    const maxDim = 1600;
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return { base64: await readBlobAsBase64(file), mimeType };
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+    const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
+    return { base64, mimeType: "image/jpeg" };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+};
 
 type MessageStatus =
   | "SAVED"
@@ -105,6 +178,7 @@ const nowLabel = () =>
 
 export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [hydrated, setHydrated] = useState(false);
   const [input, setInput] = useState("");
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSec, setRecordingSec] = useState(0);
@@ -117,16 +191,25 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
     item: any;
   } | null>(null);
   const [batchImportingId, setBatchImportingId] = useState<string | null>(null);
+  const [importingSingleKey, setImportingSingleKey] = useState<string | null>(null);
   const [syncingKey, setSyncingKey] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
 
   // Manual fallback modal
-  const [manualModal, setManualModal] = useState<{ open: boolean; desc: string; amount: string; category: string; saving: boolean }>({
+  const [manualModal, setManualModal] = useState<{
+    open: boolean;
+    desc: string;
+    amount: string;
+    category: string;
+    saving: boolean;
+    error: string;
+  }>({
     open: false,
     desc: "",
     amount: "",
     category: "Food & Dining",
     saving: false,
+    error: "",
   });
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -136,15 +219,47 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
   const audioChunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
   const cancelledRecordingRef = useRef(false);
+  const recordingSecRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const messagesRef = useRef<ChatMessage[]>(messages);
 
+  // Restore session messages on mount so switching tabs does not wipe active chat
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(CHAT_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setMessages(parsed.slice(-MAX_STORED_MESSAGES));
+        }
+      }
+    } catch {
+      // Ignore storage errors (private mode / quota)
+    } finally {
+      setHydrated(true);
+    }
+  }, []);
+
   useEffect(() => {
     messagesRef.current = messages;
+    if (hydrated) {
+      try {
+        if (messages.length === 0) {
+          sessionStorage.removeItem(CHAT_STORAGE_KEY);
+        } else {
+          sessionStorage.setItem(
+            CHAT_STORAGE_KEY,
+            JSON.stringify(messages.slice(-MAX_STORED_MESSAGES))
+          );
+        }
+      } catch {
+        // Ignore quota errors
+      }
+    }
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [messages, isProcessing]);
+  }, [messages, isProcessing, hydrated]);
 
   // Clean up mic stream & timer on unmount
   useEffect(() => {
@@ -154,32 +269,52 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
     };
   }, []);
 
-  const notifyRefresh = () => window.dispatchEvent(new CustomEvent("iv4n6hub:refresh"));
+  const notifyRefresh = () => emitAppRefresh();
 
-  const appendBot = (msg: Omit<ChatMessage, "id" | "sender" | "type" | "timestamp">) => {
-    setMessages((prev) => [
-      ...prev,
-      { id: `${Date.now()}-${Math.random()}`, sender: "bot", type: "text", timestamp: nowLabel(), ...msg },
-    ]);
-  };
+  const appendBot = useCallback(
+    (msg: Omit<ChatMessage, "id" | "sender" | "type" | "timestamp">) => {
+      setMessages((prev) => [
+        ...prev,
+        { id: makeId(), sender: "bot", type: "text", timestamp: nowLabel(), ...msg },
+      ]);
+    },
+    []
+  );
 
-  const handleAuthExpired = (errText?: string): boolean => {
-    if (!errText?.includes("Master passcode required") && !errText?.includes("Unauthorized")) return false;
-    appendBot({ text: "登录状态已过期，请重新输入主密码后再使用。", status: "ERROR" });
-    setTimeout(() => {
-      window.location.href = `/login?from=${encodeURIComponent(window.location.pathname)}`;
-    }, 800);
-    return true;
-  };
+  const handleAuthExpired = useCallback(
+    (errText?: string, status?: number): boolean => {
+      if (
+        status !== 401 &&
+        !errText?.includes("Master passcode required") &&
+        !errText?.includes("Unauthorized")
+      ) {
+        return false;
+      }
+      appendBot({ text: "登录状态已过期，请重新输入主密码后再使用。", status: "ERROR" });
+      setTimeout(() => {
+        window.location.href = `/login?from=${encodeURIComponent(window.location.pathname)}`;
+      }, 800);
+      return true;
+    },
+    [appendBot]
+  );
 
-  const handleParseResponse = (data: any) => {
+  const handleParseResponse = (data: any, status?: number) => {
     setIsProcessing(false);
-    if (handleAuthExpired(data?.error)) return;
+    if (handleAuthExpired(data?.error, status)) return;
+    if (status === 413) {
+      appendBot({ text: "上传内容体积过大，请缩短录音或压缩图片后重试。", status: "ERROR" });
+      return;
+    }
+    if (!data) {
+      appendBot({ text: "服务器返回异常，请稍后重试。", status: "ERROR" });
+      return;
+    }
 
     // Multi-item batch response (voice or text with multiple transactions/tasks/notes/queries)
     if (data?.success && data?.intent === "MULTI" && Array.isArray(data?.results)) {
       const batchResults: BatchResultItem[] = data.results.map((r: any, idx: number) => ({
-        id: `${Date.now()}-${idx}`,
+        id: `${makeId()}-${idx}`,
         intent: r.intent || r.parsed?.intent || "EXPENSE",
         message: r.message || "",
         transactionId: r.transaction?.id,
@@ -199,8 +334,8 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
 
     if (!data?.success || !data?.parsed) {
       appendBot({
-        text: data?.message || "刚才识别遇到一点问题，请补充金额或说明具体内容，我马上帮你记录。",
-        status: "CLARIFICATION",
+        text: data?.error || data?.message || "刚才识别遇到一点问题，请补充金额或说明具体内容，我马上帮你记录。",
+        status: status && status >= 500 ? "ERROR" : "CLARIFICATION",
       });
       return;
     }
@@ -226,6 +361,7 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
           type: p.type || "EXPENSE",
           tags: p.tags,
           accountName: p.accountName,
+          toAccountName: p.toAccountName,
         },
         status: "UPDATED",
       });
@@ -269,6 +405,7 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
       appendBot({
         text: data.message || "请问具体金额和支付账户是什么？",
         transcript: p.transcript,
+        parsedData: p,
         status: "CLARIFICATION",
       });
     } else if (p.amount > 0) {
@@ -284,6 +421,7 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
           type: p.type,
           tags: p.tags,
           accountName: p.accountName,
+          toAccountName: p.toAccountName,
         },
         status: "SAVED",
       });
@@ -328,11 +466,18 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
 
       recorder.start();
       setIsRecording(true);
+      recordingSecRef.current = 0;
       setRecordingSec(0);
       if (timerRef.current) clearInterval(timerRef.current);
-      timerRef.current = setInterval(() => setRecordingSec((s) => s + 1), 1000);
+      timerRef.current = setInterval(() => {
+        recordingSecRef.current += 1;
+        setRecordingSec(recordingSecRef.current);
+      }, 1000);
     } catch {
-      alert("无法访问麦克风，请检查浏览器权限，或直接使用文字输入。");
+      appendBot({
+        text: "无法访问麦克风，请检查浏览器权限，或直接使用文字输入。",
+        status: "ERROR",
+      });
     }
   };
 
@@ -342,14 +487,28 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
     mediaRecorderRef.current.stop();
     setIsRecording(false);
     if (timerRef.current) clearInterval(timerRef.current);
-    if (cancel) setRecordingSec(0);
+    if (cancel) {
+      recordingSecRef.current = 0;
+      setRecordingSec(0);
+    }
   };
 
   const uploadVoice = async (blob: Blob) => {
-    const dur = Math.max(1, recordingSec);
+    const dur = Math.max(1, recordingSecRef.current);
+    recordingSecRef.current = 0;
+    setRecordingSec(0);
+
+    if (blob.size > MAX_UPLOAD_BYTES) {
+      appendBot({
+        text: `语音文件过大 (${(blob.size / (1024 * 1024)).toFixed(1)} MB)，请控制在 3 MB 以内再发送。`,
+        status: "ERROR",
+      });
+      return;
+    }
+
     setMessages((prev) => [
       ...prev,
-      { id: String(Date.now()), sender: "user", type: "voice", text: `语音消息 (${dur}s)`, timestamp: nowLabel() },
+      { id: makeId(), sender: "user", type: "voice", text: `语音消息 (${dur}s)`, timestamp: nowLabel() },
     ]);
     setIsProcessing(true);
     setProcessingLabel("正在转写并解析语音...");
@@ -360,12 +519,7 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
     }));
 
     try {
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onloadend = () => resolve(String(reader.result || "").split(",")[1] || "");
-        reader.onerror = reject;
-        reader.readAsDataURL(blob);
-      });
+      const base64Data = await readBlobAsBase64(blob);
       const res = await fetch("/api/ai/parse", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -378,15 +532,24 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
           conversationHistory: history,
         }),
       });
-      handleParseResponse(await res.json());
+      handleParseResponse(await safeReadJson(res), res.status);
     } catch {
       setIsProcessing(false);
-      appendBot({ text: "语音上传超时，请重试或直接打字告诉我。", status: "CLARIFICATION" });
+      appendBot({ text: "语音上传超时，请重试或直接打字告诉我。", status: "ERROR" });
     }
   };
 
   // --- File / Image / Statement Upload ---
   const processFile = async (file: File) => {
+    const mimeType = detectMimeType(file);
+    if (!mimeType.startsWith("image/") && file.size > MAX_UPLOAD_BYTES) {
+      appendBot({
+        text: `文件“${file.name}”体积超过 3 MB 限制，请压缩或拆分对账单后再上传。`,
+        status: "ERROR",
+      });
+      return;
+    }
+
     const sizeStr =
       file.size > 1024 * 1024
         ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
@@ -395,7 +558,7 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
     setMessages((prev) => [
       ...prev,
       {
-        id: String(Date.now()),
+        id: makeId(),
         sender: "user",
         type: "file",
         fileInfo: { name: file.name, size: sizeStr },
@@ -407,40 +570,39 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
     setProcessingLabel("正在识别小票 / 对账单...");
 
     try {
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          const raw = String(reader.result || "");
-          resolve(raw.includes(",") ? raw.split(",")[1].trim() : raw.trim());
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-
-      const lower = file.name.toLowerCase();
-      const mimeType = lower.endsWith(".pdf")
-        ? "application/pdf"
-        : lower.endsWith(".png")
-        ? "image/png"
-        : lower.endsWith(".jpg") || lower.endsWith(".jpeg")
-        ? "image/jpeg"
-        : file.type || "application/pdf";
+      const prepared = await compressImageIfNeeded(file, mimeType);
+      if (prepared.base64.length * 0.75 > MAX_UPLOAD_BYTES) {
+        setIsProcessing(false);
+        appendBot({
+          text: `图片“${file.name}”压缩后仍超过 3 MB，请裁剪或降低分辨率后重试。`,
+          status: "ERROR",
+        });
+        return;
+      }
 
       const res = await fetch("/api/ai/reconcile", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "ANALYZE",
-          fileBase64: base64Data,
-          mimeType,
+          fileBase64: prepared.base64,
+          mimeType: prepared.mimeType,
           fileName: file.name,
           currency,
         }),
       });
-      const data = await res.json();
+      const data = await safeReadJson(res);
       setIsProcessing(false);
 
-      if (res.status === 401 || handleAuthExpired(data?.error)) return;
+      if (handleAuthExpired(data?.error, res.status)) return;
+      if (res.status === 413) {
+        appendBot({ text: "文件体积超出服务端限制，请压缩后再上传。", status: "ERROR" });
+        return;
+      }
+      if (!data) {
+        appendBot({ text: `服务器返回异常 (HTTP ${res.status})，请重试。`, status: "ERROR" });
+        return;
+      }
 
       if (data.success && data.docType === "RECEIPT_SINGLE" && data.receipt) {
         const r = data.receipt;
@@ -489,7 +651,7 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
       }
     } catch (err: any) {
       setIsProcessing(false);
-      appendBot({ text: `文件解析失败：${err.message || "网络异常"}`, status: "ERROR" });
+      appendBot({ text: `文件解析失败：${err?.message || "网络异常"}`, status: "ERROR" });
     }
   };
 
@@ -501,7 +663,7 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
 
     setMessages((prev) => [
       ...prev,
-      { id: String(Date.now()), sender: "user", type: "text", text, timestamp: nowLabel() },
+      { id: makeId(), sender: "user", type: "text", text, timestamp: nowLabel() },
     ]);
 
     // Clarification reply for an ambiguous statement row
@@ -520,28 +682,45 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
             userExplanation: text,
           }),
         });
-        const data = await res.json();
+        const data = await safeReadJson(res);
         setIsProcessing(false);
-        if (data.success) {
+        if (handleAuthExpired(data?.error, res.status)) return;
+        if (res.ok && data?.success) {
           setMessages((prev) =>
             prev.map((m) => {
               if (m.id !== target.msgId || !m.reconciliationData) return m;
               const ambiguous = [...m.reconciliationData.ambiguous];
-              if (ambiguous[target.itemIndex]) ambiguous[target.itemIndex] = { ...ambiguous[target.itemIndex], resolved: true };
+              if (ambiguous[target.itemIndex]) {
+                ambiguous[target.itemIndex] = { ...ambiguous[target.itemIndex], resolved: true };
+              }
               return { ...m, reconciliationData: { ...m.reconciliationData, ambiguous } };
             })
           );
+          const tx = data.transaction;
           appendBot({
-            text: data.message || `已入账：${data.transaction?.description}`,
+            text: data.message || `已入账：${tx?.description || text}`,
+            transactionId: tx?.id,
+            parsedData: tx
+              ? {
+                  amount: Number(tx.amount) || Number(target.item.amount) || 0,
+                  category: tx.category || "Others",
+                  description: tx.description || text,
+                  currency: tx.currency || target.item.currency || currency,
+                  type: tx.type || "EXPENSE",
+                }
+              : undefined,
             status: "SAVED",
           });
           notifyRefresh();
         } else {
-          appendBot({ text: `保存失败：${data.error || "未知错误"}`, status: "ERROR" });
+          // Restore clarification state so the user can retry without losing context
+          setPendingClarification(target);
+          appendBot({ text: `保存失败：${data?.error || "未知错误"}，请重试。`, status: "ERROR" });
         }
       } catch (err: any) {
         setIsProcessing(false);
-        appendBot({ text: `保存失败：${err.message}`, status: "ERROR" });
+        setPendingClarification(target);
+        appendBot({ text: `保存失败：${err?.message || "网络异常"}，请重试。`, status: "ERROR" });
       }
       return;
     }
@@ -566,10 +745,10 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
           conversationHistory: history,
         }),
       });
-      handleParseResponse(await res.json());
+      handleParseResponse(await safeReadJson(res), res.status);
     } catch {
       setIsProcessing(false);
-      appendBot({ text: "网络连接稍有延迟，请重试。", status: "CLARIFICATION" });
+      appendBot({ text: "网络连接稍有延迟，请重试。", status: "ERROR" });
     }
   };
 
@@ -583,8 +762,9 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "BATCH_IMPORT", items }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeReadJson(res);
+      if (handleAuthExpired(data?.error, res.status)) return;
+      if (res.ok && data?.success) {
         setMessages((prev) =>
           prev.map((m) =>
             m.id === msgId && m.reconciliationData
@@ -599,35 +779,52 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
               : m
           )
         );
-        appendBot({ text: `已批量补记 ${items.length} 笔账单交易。`, status: "SAVED" });
+        appendBot({
+          text: data.message || `已批量补记 ${data.importedCount ?? items.length} 笔账单交易。`,
+          status: "SAVED",
+        });
         notifyRefresh();
       } else {
-        alert(data.error || "批量导入失败");
+        appendBot({ text: data?.error || "批量导入失败，请重试。", status: "ERROR" });
       }
+    } catch {
+      appendBot({ text: "网络异常，批量导入失败。", status: "ERROR" });
     } finally {
       setBatchImportingId(null);
     }
-  }, [batchImportingId]);
+  }, [batchImportingId, appendBot, handleAuthExpired]);
 
   const handleImportSingle = useCallback(async (msgId: string, item: any, itemIndex: number) => {
-    const res = await fetch("/api/ai/reconcile", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "BATCH_IMPORT", items: [item] }),
-    });
-    const data = await res.json();
-    if (data.success) {
-      setMessages((prev) =>
-        prev.map((m) => {
-          if (m.id !== msgId || !m.reconciliationData) return m;
-          const missing = [...m.reconciliationData.missing];
-          if (missing[itemIndex]) missing[itemIndex] = { ...missing[itemIndex], imported: true };
-          return { ...m, reconciliationData: { ...m.reconciliationData, missing } };
-        })
-      );
-      notifyRefresh();
+    const key = `${msgId}-${itemIndex}`;
+    if (importingSingleKey) return;
+    setImportingSingleKey(key);
+    try {
+      const res = await fetch("/api/ai/reconcile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "BATCH_IMPORT", items: [item] }),
+      });
+      const data = await safeReadJson(res);
+      if (handleAuthExpired(data?.error, res.status)) return;
+      if (res.ok && data?.success) {
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== msgId || !m.reconciliationData) return m;
+            const missing = [...m.reconciliationData.missing];
+            if (missing[itemIndex]) missing[itemIndex] = { ...missing[itemIndex], imported: true };
+            return { ...m, reconciliationData: { ...m.reconciliationData, missing } };
+          })
+        );
+        notifyRefresh();
+      } else {
+        appendBot({ text: data?.error || "补记失败，请重试。", status: "ERROR" });
+      }
+    } catch {
+      appendBot({ text: "网络异常，补记失败。", status: "ERROR" });
+    } finally {
+      setImportingSingleKey(null);
     }
-  }, []);
+  }, [importingSingleKey, appendBot, handleAuthExpired]);
 
   const handleApplyDiscrepancy = useCallback(async (msgId: string, discIndex: number, disc: any) => {
     const key = `${msgId}-${discIndex}`;
@@ -643,8 +840,9 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
           newAmount: disc.statementTx.amount,
         }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeReadJson(res);
+      if (handleAuthExpired(data?.error, res.status)) return;
+      if (res.ok && data?.success) {
         setMessages((prev) =>
           prev.map((m) => {
             if (m.id !== msgId || !m.reconciliationData) return m;
@@ -655,12 +853,14 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
         );
         notifyRefresh();
       } else {
-        alert(data.error || "更新金额失败");
+        appendBot({ text: data?.error || "更新金额失败，请重试。", status: "ERROR" });
       }
+    } catch {
+      appendBot({ text: "网络异常，更新金额失败。", status: "ERROR" });
     } finally {
       setSyncingKey(null);
     }
-  }, [syncingKey]);
+  }, [syncingKey, appendBot, handleAuthExpired]);
 
   // --- Undo individual item inside a MULTI batch ---
   const handleUndoBatchItem = async (
@@ -692,7 +892,14 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
           )
         );
         notifyRefresh();
+      } else {
+        const errData = await safeReadJson(res);
+        if (!handleAuthExpired(errData?.error, res.status)) {
+          appendBot({ text: errData?.error || "撤销失败，该记录可能已被删除。", status: "ERROR" });
+        }
       }
+    } catch {
+      appendBot({ text: "网络异常，撤销失败。", status: "ERROR" });
     } finally {
       setCancellingId(null);
     }
@@ -728,7 +935,14 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
           )
         );
         notifyRefresh();
+      } else {
+        const errData = await safeReadJson(res);
+        if (!handleAuthExpired(errData?.error, res.status)) {
+          appendBot({ text: errData?.error || "撤销失败，该记录可能已被删除。", status: "ERROR" });
+        }
       }
+    } catch {
+      appendBot({ text: "网络异常，撤销失败。", status: "ERROR" });
     } finally {
       setCancellingId(null);
     }
@@ -738,9 +952,12 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
   const handleManualSave = async (e: React.FormEvent) => {
     e.preventDefault();
     const num = Number(manualModal.amount);
-    if (!manualModal.amount || Number.isNaN(num) || num <= 0) return;
+    if (!manualModal.amount || !Number.isFinite(num) || num <= 0) {
+      setManualModal((s) => ({ ...s, error: "请输入大于 0 的有效金额" }));
+      return;
+    }
 
-    setManualModal((s) => ({ ...s, saving: true }));
+    setManualModal((s) => ({ ...s, saving: true, error: "" }));
     try {
       const desc = manualModal.desc.trim() || manualModal.category;
       const res = await fetch("/api/finance/transactions", {
@@ -755,21 +972,21 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
           currency,
         }),
       });
-      const data = await res.json();
+      const data = await safeReadJson(res);
       if (res.ok) {
-        setManualModal({ open: false, desc: "", amount: "", category: "Food & Dining", saving: false });
+        setManualModal({ open: false, desc: "", amount: "", category: "Food & Dining", saving: false, error: "" });
         appendBot({
           text: `已手动补录 ${formatCurrency(num, currency)}`,
-          transactionId: data.transaction?.id,
+          transactionId: data?.transaction?.id,
           parsedData: { amount: num, category: manualModal.category, description: desc, currency, type: "EXPENSE" },
           status: "SAVED",
         });
         notifyRefresh();
       } else {
-        setManualModal((s) => ({ ...s, saving: false }));
+        setManualModal((s) => ({ ...s, saving: false, error: data?.error || "保存失败，请重试" }));
       }
     } catch {
-      setManualModal((s) => ({ ...s, saving: false }));
+      setManualModal((s) => ({ ...s, saving: false, error: "网络异常，保存失败" }));
     }
   };
 
@@ -813,6 +1030,9 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
               onClick={() => {
                 setMessages([]);
                 setPendingClarification(null);
+                try {
+                  sessionStorage.removeItem(CHAT_STORAGE_KEY);
+                } catch {}
               }}
               title="清空对话"
               className="flex items-center gap-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-300 hover:text-white transition-colors"
@@ -915,8 +1135,23 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
 
                       <div className="rounded-xl bg-[#090d16] p-3 border border-slate-800 space-y-1.5 text-xs">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-400">金额</span>
-                          <span className="text-base font-bold text-emerald-400 tabular-nums">
+                          <span className="text-slate-400">
+                            {msg.parsedData.type === "INCOME"
+                              ? "收入金额"
+                              : msg.parsedData.type === "TRANSFER"
+                              ? "转账金额"
+                              : "支出金额"}
+                          </span>
+                          <span
+                            className={`text-base font-bold tabular-nums ${
+                              msg.parsedData.type === "INCOME"
+                                ? "text-emerald-400"
+                                : msg.parsedData.type === "TRANSFER"
+                                ? "text-cyan-400"
+                                : "text-white"
+                            }`}
+                          >
+                            {msg.parsedData.type === "INCOME" ? "+" : msg.parsedData.type === "EXPENSE" ? "-" : ""}
                             {formatCurrency(msg.parsedData.amount, msg.parsedData.currency || currency)}
                           </span>
                         </div>
@@ -939,8 +1174,17 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                         )}
                         <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
                           <span className="text-slate-400">账户</span>
-                          <span className={msg.parsedData.accountName ? "text-blue-300 font-medium" : "text-slate-500"}>
-                            {msg.parsedData.accountName || "未指定"}
+                          <span
+                            className={
+                              msg.parsedData.accountName || msg.parsedData.toAccountName
+                                ? "text-blue-300 font-medium"
+                                : "text-slate-500"
+                            }
+                          >
+                            {msg.parsedData.type === "TRANSFER" &&
+                            (msg.parsedData.accountName || msg.parsedData.toAccountName)
+                              ? `${msg.parsedData.accountName || "?"} → ${msg.parsedData.toAccountName || "?"}`
+                              : msg.parsedData.accountName || "未指定"}
                           </span>
                         </div>
                       </div>
@@ -1029,10 +1273,11 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                         onClick={() =>
                           setManualModal({
                             open: true,
-                            desc: msg.transcript || "",
+                            desc: msg.transcript || msg.parsedData?.description || "",
                             amount: "",
-                            category: "Food & Dining",
+                            category: msg.parsedData?.category || "Food & Dining",
                             saving: false,
+                            error: "",
                           })
                         }
                         className="inline-flex items-center gap-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 px-2.5 py-1 text-[11px] font-semibold text-amber-200"
@@ -1055,8 +1300,10 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                   {!isUser && msg.status === "RECONCILIATION_REPORT" && msg.reconciliationData && (
                     <ReconciliationCard
                       msgId={msg.id}
+                      currency={currency}
                       data={msg.reconciliationData}
                       isBatchImporting={batchImportingId === msg.id}
+                      importingSingleKey={importingSingleKey}
                       syncingKey={syncingKey}
                       onApplyDiscrepancy={handleApplyDiscrepancy}
                       onBatchImportMissing={handleBatchImport}
@@ -1204,6 +1451,7 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                                         amount: "",
                                         category: item.parsed?.category || "Food & Dining",
                                         saving: false,
+                                        error: "",
                                       })
                                     }
                                     className="rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 px-2 py-0.5 text-[10px] font-semibold text-amber-200 shrink-0"
@@ -1281,8 +1529,12 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
             <div className="flex items-center gap-1.5 min-w-0">
               <HelpCircle className="h-3.5 w-3.5 text-purple-400 shrink-0" />
               <span className="truncate">
-                说明交易：{pendingClarification.item.description || pendingClarification.item.rawNarration} (RM{" "}
-                {pendingClarification.item.amount.toFixed(2)})
+                说明交易：{pendingClarification.item.description || pendingClarification.item.rawNarration} (
+                {formatCurrency(
+                  Number(pendingClarification.item.amount) || 0,
+                  pendingClarification.item.currency || currency
+                )}
+                )
               </span>
             </div>
             <button
@@ -1355,7 +1607,12 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onPaste={handlePaste}
-              onKeyDown={(e) => e.key === "Enter" && sendText()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  sendText();
+                }
+              }}
               disabled={isProcessing}
               placeholder={
                 pendingClarification
@@ -1447,6 +1704,11 @@ export const AiChat: React.FC<{ currency: string }> = ({ currency }) => {
                   ))}
                 </select>
               </div>
+              {manualModal.error && (
+                <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300">
+                  {manualModal.error}
+                </p>
+              )}
               <button
                 type="submit"
                 disabled={manualModal.saving}

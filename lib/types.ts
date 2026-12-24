@@ -6,6 +6,8 @@ export type TransactionSource =
   | "AI_VOICE"
   | "WHATSAPP_TEXT"
   | "WHATSAPP_VOICE"
+  | "AI_STATEMENT"
+  | "BANK_STATEMENT"
   | "API"
   | "RECEIPT_OCR"
   | "RECURRING";
@@ -38,6 +40,7 @@ export interface RecurringBill {
   id: string;
   name: string;
   amount: number;
+  currency?: string;
   type: "EXPENSE" | "INCOME";
   category: string;
   subCategory?: string | null;
@@ -81,8 +84,8 @@ export interface CategoryBudget {
 }
 
 export interface MonthlyStats {
-  month: string; // e.g. "2026-08"
-  monthName: string; // e.g. "August 2026"
+  month: string;
+  monthName: string;
   totalExpense: number;
   totalIncome: number;
   netSavings: number;
@@ -128,18 +131,6 @@ export interface YearlyStats {
   }[];
 }
 
-export interface PlatformModule {
-  id: string;
-  key: string;
-  name: string;
-  description: string;
-  category: string;
-  isEnabled: boolean;
-  icon: string;
-  path: string;
-  badge?: string;
-}
-
 export type SmartIntentType =
   | "EXPENSE"
   | "INCOME"
@@ -151,43 +142,6 @@ export type SmartIntentType =
   | "UPDATE_TRANSACTION"
   | "DATA_QUERY";
 
-export interface ConversationMessage {
-  role: "user" | "assistant";
-  text: string;
-}
-
-export interface SmartAIParseResult {
-  intent: SmartIntentType;
-  amount: number;
-  type: TransactionType;
-  category: string;
-  description: string;
-  currency: string;
-  date?: string;
-  tags?: string | null;
-  accountId?: string | null;
-  accountName?: string | null;
-  toAccountId?: string | null;
-  toAccountName?: string | null;
-  confidence: number;
-  isUpdate?: boolean;
-  // Todo specific
-  todoTitle?: string;
-  todoDueDate?: string | null;
-  todoPriority?: "HIGH" | "MEDIUM" | "LOW";
-  // Note specific
-  noteTitle?: string;
-  noteContent?: string;
-  noteCategory?: string;
-  // Cancellation specific
-  cancelTarget?: "TRANSACTION" | "TODO" | "NOTE" | "LAST";
-  // Clarification / Conversational
-  isMissingDetails?: boolean;
-  missingFields?: string[];
-  replyMessage: string;
-  transcript?: string;
-}
-
 export interface AIParsedExpense {
   amount: number;
   type: TransactionType;
@@ -198,7 +152,6 @@ export interface AIParsedExpense {
   date?: string;
   tags?: string | null;
   confidence: number;
-  reasoning?: string;
   accountId?: string | null;
   accountName?: string | null;
   toAccountId?: string | null;
@@ -218,4 +171,3 @@ export interface AIParsedExpense {
   transcript?: string;
   items?: AIParsedExpense[];
 }
-

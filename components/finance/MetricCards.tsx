@@ -118,7 +118,11 @@ export const MetricCards: React.FC<MetricCardsProps> = ({
           <PiggyBank className="h-4 w-4 text-blue-400" aria-hidden="true" />
         </div>
         <div className="mt-2.5">
-          <div className="text-2xl font-bold tracking-tight text-white font-mono tabular-nums">
+          <div
+            className={`text-2xl font-bold tracking-tight font-mono tabular-nums ${
+              savingsRate < 0 ? "text-rose-400" : "text-white"
+            }`}
+          >
             {savingsRate}%
           </div>
           <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-400">

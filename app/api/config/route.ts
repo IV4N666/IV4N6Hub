@@ -1,90 +1,98 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { hashPassword } from "@/lib/auth";
-import { getInMemoryCreditUsage } from "@/lib/gemini";
+import { hashPassword, verifyPassword } from "@/lib/auth";
+import { getPersistedCreditUsage } from "@/lib/gemini";
+import { requireAuth, handleApiError } from "@/lib/api-utils";
+import { DEFAULT_CURRENCY, VALID_CURRENCY_CODES } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 
-// Mask sensitive API Key (e.g. AIzaSy...9xK1)
 function maskApiKey(key?: string | null): string {
   if (!key) return "";
   if (key.length <= 8) return "********";
   return `${key.substring(0, 6)}...${key.substring(key.length - 4)}`;
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const denied = await requireAuth(request);
+  if (denied) return denied;
+
   try {
-    const config = await db.appConfig.findFirst();
+    const [config, aiCreditUsage] = await Promise.all([
+      db.appConfig.findUnique({ where: { id: "default" } }),
+      getPersistedCreditUsage(),
+    ]);
+    const effectiveGeminiKey = config?.geminiApiKey || process.env.GEMINI_API_KEY || null;
 
-    if (!config) {
-      return NextResponse.json({
-        success: true,
-        config: {
-          defaultCurrency: "MYR",
-          theme: "dark",
-          hasGeminiKey: false,
-          maskedGeminiKey: "",
-          webhookSecret: "omnihub_secret_token",
-          allowedPhoneNumbers: "",
-          hasAdminPassword: !!process.env.ADMIN_PASSWORD,
-        },
-      });
-    }
-
-    // Return sanitized config (NEVER expose raw Gemini API key to client)
     return NextResponse.json({
       success: true,
       config: {
-        id: config.id,
-        defaultCurrency: config.defaultCurrency,
-        theme: config.theme,
-        whatsappPhone: config.whatsappPhone || "",
-        webhookSecret: config.webhookSecret || "omnihub_secret_token",
-        allowedPhoneNumbers: config.allowedPhoneNumbers || "",
-        hasGeminiKey: !!config.geminiApiKey || !!process.env.GEMINI_API_KEY,
-        maskedGeminiKey: maskApiKey(config.geminiApiKey || process.env.GEMINI_API_KEY),
-        hasAdminPassword: !!config.adminPasswordHash || !!process.env.ADMIN_PASSWORD,
-        aiCreditUsage: getInMemoryCreditUsage(),
+        id: config?.id || "default",
+        defaultCurrency: config?.defaultCurrency || DEFAULT_CURRENCY,
+        theme: config?.theme || "dark",
+        hasGeminiKey: Boolean(effectiveGeminiKey),
+        maskedGeminiKey: maskApiKey(effectiveGeminiKey),
+        hasAdminPassword: Boolean(config?.adminPasswordHash || process.env.ADMIN_PASSWORD),
+        aiCreditUsage,
       },
     });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+  } catch (error) {
+    return handleApiError(error, "Failed to load configuration");
   }
 }
 
 export async function POST(request: NextRequest) {
+  const denied = await requireAuth(request);
+  if (denied) return denied;
+
   try {
     const body = await request.json();
-    const {
-      defaultCurrency,
-      geminiApiKey,
-      whatsappPhone,
-      webhookSecret,
-      allowedPhoneNumbers,
-      theme,
-      newAdminPassword,
-    } = body;
+    const updateData: Record<string, any> = {};
 
-    const existing = await db.appConfig.findFirst();
+    if (body.defaultCurrency !== undefined) {
+      if (typeof body.defaultCurrency !== "string" || !VALID_CURRENCY_CODES.has(body.defaultCurrency)) {
+        return NextResponse.json({ success: false, error: "Unsupported currency code" }, { status: 400 });
+      }
+      updateData.defaultCurrency = body.defaultCurrency;
+    }
 
-    const updateData: any = {};
+    if (body.theme !== undefined) {
+      if (body.theme !== "dark" && body.theme !== "light") {
+        return NextResponse.json({ success: false, error: "Invalid theme" }, { status: 400 });
+      }
+      updateData.theme = body.theme;
+    }
 
-    if (defaultCurrency) updateData.defaultCurrency = defaultCurrency;
-    if (whatsappPhone !== undefined) updateData.whatsappPhone = whatsappPhone.trim();
-    if (webhookSecret !== undefined && webhookSecret.trim()) updateData.webhookSecret = webhookSecret.trim();
-    if (allowedPhoneNumbers !== undefined) updateData.allowedPhoneNumbers = allowedPhoneNumbers.trim();
-    if (theme) updateData.theme = theme;
-
-    // Only update Gemini Key if user entered a real new key (not the masked placeholder or empty)
-    if (geminiApiKey !== undefined && geminiApiKey.trim() !== "") {
-      if (!geminiApiKey.includes("...")) {
-        updateData.geminiApiKey = geminiApiKey.trim();
+    if (body.clearGeminiKey === true) {
+      updateData.geminiApiKey = null;
+    } else if (typeof body.geminiApiKey === "string" && body.geminiApiKey.trim() !== "") {
+      const trimmed = body.geminiApiKey.trim();
+      if (!trimmed.includes("...")) {
+        updateData.geminiApiKey = trimmed;
       }
     }
 
-    // Update Master Passcode if requested
-    if (newAdminPassword && newAdminPassword.trim().length >= 4) {
-      updateData.adminPasswordHash = await hashPassword(newAdminPassword.trim());
+    // Require current passcode + >= 8 chars before changing master passcode
+    if (body.newAdminPassword !== undefined && body.newAdminPassword !== "") {
+      if (typeof body.newAdminPassword !== "string" || body.newAdminPassword.trim().length < 8) {
+        return NextResponse.json(
+          { success: false, error: "New passcode must be at least 8 characters." },
+          { status: 400 }
+        );
+      }
+      const currentPassword = typeof body.currentPassword === "string" ? body.currentPassword.trim() : "";
+      const existing = await db.appConfig.findUnique({
+        where: { id: "default" },
+        select: { adminPasswordHash: true },
+      });
+      const currentValid = await verifyPassword(currentPassword, existing?.adminPasswordHash);
+      if (!currentValid) {
+        return NextResponse.json(
+          { success: false, error: "Current passcode is required and must be correct." },
+          { status: 403 }
+        );
+      }
+      updateData.adminPasswordHash = await hashPassword(body.newAdminPassword.trim());
     }
 
     const updated = await db.appConfig.upsert({
@@ -92,32 +100,25 @@ export async function POST(request: NextRequest) {
       update: updateData,
       create: {
         id: "default",
-        defaultCurrency: defaultCurrency || "MYR",
-        geminiApiKey: geminiApiKey && !geminiApiKey.includes("...") ? geminiApiKey.trim() : null,
-        whatsappPhone: whatsappPhone || null,
-        webhookSecret: webhookSecret || "omnihub_secret_token",
-        allowedPhoneNumbers: allowedPhoneNumbers || null,
-        adminPasswordHash:
-          newAdminPassword && newAdminPassword.trim().length >= 4
-            ? await hashPassword(newAdminPassword.trim())
-            : null,
-        theme: theme || "dark",
+        defaultCurrency: updateData.defaultCurrency || DEFAULT_CURRENCY,
+        geminiApiKey: updateData.geminiApiKey ?? null,
+        adminPasswordHash: updateData.adminPasswordHash ?? null,
+        theme: updateData.theme || "dark",
       },
     });
 
+    const effectiveKey = updated.geminiApiKey || process.env.GEMINI_API_KEY || null;
     return NextResponse.json({
       success: true,
       message: "Configuration updated successfully",
       config: {
         defaultCurrency: updated.defaultCurrency,
-        whatsappPhone: updated.whatsappPhone,
-        webhookSecret: updated.webhookSecret,
-        allowedPhoneNumbers: updated.allowedPhoneNumbers,
-        hasGeminiKey: !!updated.geminiApiKey,
-        maskedGeminiKey: maskApiKey(updated.geminiApiKey),
+        theme: updated.theme,
+        hasGeminiKey: Boolean(effectiveKey),
+        maskedGeminiKey: maskApiKey(effectiveKey),
       },
     });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+  } catch (error) {
+    return handleApiError(error, "Failed to save configuration");
   }
 }

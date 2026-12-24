@@ -1,35 +1,23 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
-import {
-  Sparkles,
-  Send,
-  X,
-  Command,
-  Camera,
-  CheckCircle2,
-  Loader2,
-  ArrowRight,
-  Paperclip,
-} from "lucide-react";
+import { Send, X, Command, Camera, Loader2 } from "lucide-react";
+import { emitAppRefresh } from "@/lib/constants";
 
 interface GlobalAIQuickBarProps {
   currency: string;
-  onActionCompleted?: () => void;
 }
 
-export const GlobalAIQuickBar: React.FC<GlobalAIQuickBarProps> = ({
-  currency,
-  onActionCompleted,
-}) => {
+const MAX_UPLOAD_BYTES = 3 * 1024 * 1024; // Safe headroom under Vercel 4.5MB JSON limit
+
+export const GlobalAIQuickBar: React.FC<GlobalAIQuickBarProps> = ({ currency }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const [resultMsg, setResultMsg] = useState<string | null>(null);
+  const [resultMsg, setResultMsg] = useState<{ text: string; isError?: boolean } | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
-  // Global Ctrl+K / Cmd+K and custom header button listener
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -50,10 +38,10 @@ export const GlobalAIQuickBar: React.FC<GlobalAIQuickBarProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setTimeout(() => inputRef.current?.focus(), 60);
-    } else {
-      setResultMsg(null);
+      const t = setTimeout(() => inputRef.current?.focus(), 60);
+      return () => clearTimeout(t);
     }
+    setResultMsg(null);
   }, [isOpen]);
 
   const handleExecuteText = async (e?: React.FormEvent, customText?: string) => {
@@ -74,64 +62,86 @@ export const GlobalAIQuickBar: React.FC<GlobalAIQuickBarProps> = ({
           source: "AI_CHAT",
         }),
       });
-      const data = await res.json();
-      setResultMsg(data.message || data.parsed?.replyMessage || "✅ 已执行指令！");
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        setResultMsg({
+          text: data?.error || `Request failed (HTTP ${res.status})`,
+          isError: true,
+        });
+        return;
+      }
+
+      setResultMsg({ text: data.message || data.parsed?.replyMessage || "Done!" });
       setInput("");
-      if (data.intent !== "DATA_QUERY" && data.intent !== "CLARIFICATION" && onActionCompleted) {
-        // Trigger background refresh event
-        window.dispatchEvent(new CustomEvent("iv4n6-data-updated"));
+      if (data.intent !== "DATA_QUERY" && data.intent !== "CLARIFICATION") {
+        emitAppRefresh();
       }
     } catch (err: any) {
-      setResultMsg(`⚠️ 请求出错: ${err.message}`);
+      setResultMsg({ text: `Network error: ${err.message}`, isError: true });
     } finally {
       setLoading(false);
     }
   };
 
   const handleFileOrPaste = async (file: File) => {
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setResultMsg({ text: "File exceeds 3 MB limit. Please compress or crop first.", isError: true });
+      return;
+    }
+
     setLoading(true);
-    setResultMsg(`🔍 正在使用 Gemini Vision 识别 ${file.name || "剪贴板图片"}...`);
+    setResultMsg({ text: `Analyzing ${file.name || "pasted image"}...` });
     try {
-      const reader = new FileReader();
-      reader.readAsDataURL(file);
-      reader.onloadend = async () => {
-        const raw = reader.result as string;
-        const base64Data = raw.includes(",") ? raw.split(",")[1].trim() : raw.trim();
-        const res = await fetch("/api/ai/reconcile", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "ANALYZE",
-            fileBase64: base64Data,
-            mimeType: file.type || "image/jpeg",
-            fileName: file.name || "pasted-image.png",
-            currency,
-          }),
+      const base64Data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const raw = String(reader.result || "");
+          resolve(raw.includes(",") ? raw.split(",")[1].trim() : raw.trim());
+        };
+        reader.onerror = () => reject(new Error("Failed to read file"));
+        reader.readAsDataURL(file);
+      });
+
+      const res = await fetch("/api/ai/reconcile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "ANALYZE",
+          fileBase64: base64Data,
+          mimeType: file.type || "image/jpeg",
+          fileName: file.name || "pasted-image.png",
+          currency,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+
+      if (!res.ok || !data?.success) {
+        setResultMsg({ text: data?.error || `Scan failed (HTTP ${res.status})`, isError: true });
+        return;
+      }
+
+      if (data.docType === "RECEIPT_SINGLE") {
+        setResultMsg({ text: data.message || "Receipt logged!" });
+        emitAppRefresh();
+      } else if (data.docType === "TODO_OR_NOTE") {
+        setResultMsg({ text: data.message || "Extracted tasks/notes!" });
+        emitAppRefresh();
+      } else if (data.statement) {
+        const s = data.summary;
+        setResultMsg({
+          text: `Statement parsed (${s.totalStatementTransactions} rows): ${s.matchedCount} matched, ${s.missingCount} missing. Open AI Chat to review & import.`,
         });
-        const data = await res.json();
-        setLoading(false);
-        if (data.success && data.docType === "RECEIPT_SINGLE") {
-          setResultMsg(data.message || "✅ 小票已自动识别入账！");
-          window.dispatchEvent(new CustomEvent("iv4n6-data-updated"));
-        } else if (data.success && data.docType === "TODO_OR_NOTE") {
-          setResultMsg(data.message || "📝 已提取图片中的待办/便签！");
-          window.dispatchEvent(new CustomEvent("iv4n6-data-updated"));
-        } else if (data.success && data.statement) {
-          const s = data.summary;
-          setResultMsg(
-            `📊 识别到对账单 (${s.totalStatementTransactions} 笔)：已匹配 ${s.matchedCount} 笔，漏记 ${s.missingCount} 笔。请前往 AI Chat 一键导入！`
-          );
-        } else {
-          setResultMsg(data.error || "⚠️ 未能识别出有效金额或记录");
-        }
-      };
+      } else {
+        setResultMsg({ text: "Could not detect transactions or notes in this file.", isError: true });
+      }
     } catch (err: any) {
+      setResultMsg({ text: `Analysis failed: ${err.message}`, isError: true });
+    } finally {
       setLoading(false);
-      setResultMsg(`⚠️ 识别失败: ${err.message}`);
     }
   };
 
-  const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+  const handlePaste = (e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;
     if (!items) return;
     for (let i = 0; i < items.length; i++) {
@@ -146,103 +156,110 @@ export const GlobalAIQuickBar: React.FC<GlobalAIQuickBarProps> = ({
     }
   };
 
+  if (!isOpen) return null;
+
   return (
-    <>
-      {/* Command Palette Modal (Triggered via Top Header button or Ctrl+K anywhere) */}
-      {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-start justify-center pt-16 sm:pt-24 p-4 bg-black/75 backdrop-blur-md animate-fadeIn">
-          <div className="w-full max-w-xl rounded-3xl border border-emerald-500/40 bg-slate-900/95 shadow-2xl overflow-hidden">
-            {/* Top Bar */}
-            <div className="flex items-center justify-between px-4 py-3 bg-slate-950/80 border-b border-slate-800">
-              <div className="flex items-center gap-2 text-xs font-bold text-emerald-400">
-                <Command className="h-4 w-4" />
-                <span>IV4N6Hub 全站 AI 快捷指令中心 (支持记账 / 转账 / 查账 / Ctrl+V 粘贴小票截图)</span>
-              </div>
-              <button
-                onClick={() => setIsOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Input Form */}
-            <form onSubmit={handleExecuteText} className="p-4 space-y-3">
-              <div className="flex items-center gap-2">
-                <input
-                  ref={fileRef}
-                  type="file"
-                  accept="image/*,application/pdf,.csv"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleFileOrPaste(f);
-                    e.target.value = "";
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => fileRef.current?.click()}
-                  disabled={loading}
-                  title="上传小票图片或账单"
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-emerald-400 border border-slate-700 transition-all cursor-pointer"
-                >
-                  <Camera className="h-4 w-4" />
-                </button>
-
-                <input
-                  ref={inputRef}
-                  type="text"
-                  value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  onPaste={handlePaste}
-                  disabled={loading}
-                  placeholder="输入如：打油50现金 / 从Maybank转200到TNG / 我本月花了多少 / 或直接 Ctrl+V 贴图..."
-                  className="flex-1 rounded-xl bg-slate-950 border border-slate-700 px-4 py-3 text-xs text-white placeholder-slate-500 outline-none focus:border-emerald-500"
-                />
-
-                <button
-                  type="submit"
-                  disabled={loading || !input.trim()}
-                  className="flex h-11 px-4 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white disabled:opacity-40 transition-all cursor-pointer shrink-0"
-                >
-                  {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                  <span>执行</span>
-                </button>
-              </div>
-
-              {/* Quick Chips */}
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                {[
-                  "📊 我这个月总共花了多少钱？",
-                  "💳 目前各个账户余额多少？",
-                  "🍜 吃午餐 15.50 现金",
-                  "⛽ 打油 50 Maybank",
-                  "📋 提醒我明天下午交水电费",
-                  "🚫 撤销刚刚那笔记录",
-                ].map((chip, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    disabled={loading}
-                    onClick={() => handleExecuteText(undefined, chip)}
-                    className="rounded-lg bg-slate-800/90 hover:bg-emerald-950/60 border border-slate-700 hover:border-emerald-500/40 px-2.5 py-1 text-[11px] text-slate-300 hover:text-emerald-300 transition-colors cursor-pointer"
-                  >
-                    {chip}
-                  </button>
-                ))}
-              </div>
-
-              {/* Response Output Box */}
-              {resultMsg && (
-                <div className="mt-3 rounded-2xl bg-slate-950/90 border border-emerald-500/30 p-3.5 text-xs text-slate-100 whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto">
-                  {resultMsg}
-                </div>
-              )}
-            </form>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="AI Quick Command"
+      onPaste={handlePaste}
+      onClick={(e) => e.target === e.currentTarget && setIsOpen(false)}
+      className="fixed inset-0 z-50 flex items-start justify-center pt-16 sm:pt-24 p-4 bg-black/75 backdrop-blur-sm animate-fadeIn"
+    >
+      <div className="w-full max-w-xl rounded-2xl border border-blue-500/35 bg-[#111827] shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-4 py-3 bg-[#090d16] border-b border-slate-800">
+          <div className="flex items-center gap-2 text-xs font-semibold text-blue-400">
+            <Command className="h-4 w-4" />
+            <span>AI Quick Command (记账 · 转账 · 查账 · 粘贴小票)</span>
           </div>
+          <button
+            type="button"
+            aria-label="Close AI quick command"
+            onClick={() => setIsOpen(false)}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
-      )}
-    </>
+
+        <form onSubmit={handleExecuteText} className="p-4 space-y-3">
+          <div className="flex items-center gap-2">
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*,application/pdf,.csv"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (f) handleFileOrPaste(f);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileRef.current?.click()}
+              disabled={loading}
+              aria-label="Upload receipt or statement"
+              title="Upload receipt or statement"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-blue-400 border border-slate-700 transition-colors cursor-pointer"
+            >
+              <Camera className="h-4 w-4" />
+            </button>
+
+            <input
+              ref={inputRef}
+              type="text"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              disabled={loading}
+              placeholder="e.g. 打油50现金 / Maybank转200到TNG / 本月花了多少..."
+              className="flex-1 rounded-xl bg-[#090d16] border border-slate-700 px-3.5 py-2.5 text-base sm:text-xs text-white placeholder-slate-500 outline-none focus:border-blue-500"
+            />
+
+            <button
+              type="submit"
+              disabled={loading || !input.trim()}
+              className="flex h-11 px-4 items-center justify-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white disabled:opacity-40 transition-colors shrink-0"
+            >
+              {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              <span>Run</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            {[
+              "我这个月总共花了多少钱？",
+              "目前各个账户余额多少？",
+              "吃午餐 15.50 现金",
+              "打油 50 Maybank",
+              "提醒我明天交电费",
+            ].map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                disabled={loading}
+                onClick={() => handleExecuteText(undefined, chip)}
+                className="rounded-lg bg-slate-800/90 hover:bg-blue-950/60 border border-slate-700 hover:border-blue-500/40 px-2.5 py-1 text-[11px] text-slate-300 hover:text-blue-300 transition-colors cursor-pointer"
+              >
+                {chip}
+              </button>
+            ))}
+          </div>
+
+          {resultMsg && (
+            <div
+              className={`mt-2 rounded-xl border p-3 text-xs whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto ${
+                resultMsg.isError
+                  ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                  : "bg-[#090d16] border-slate-800 text-slate-100"
+              }`}
+            >
+              {resultMsg.text}
+            </div>
+          )}
+        </form>
+      </div>
+    </div>
   );
 };

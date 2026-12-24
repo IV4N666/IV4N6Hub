@@ -166,21 +166,15 @@ export function getCategoryMeta(categoryName: string): CategoryMeta {
   );
 }
 
-export function formatCurrency(amount: number, currency = "USD"): string {
-  const symbols: Record<string, string> = {
-    USD: "$",
-    MYR: "RM",
-    SGD: "S$",
-    EUR: "€",
-    GBP: "£",
-    JPY: "¥",
-    CNY: "¥",
-    AUD: "A$",
-  };
+import { DEFAULT_CURRENCY, getCurrencySymbol } from "@/lib/constants";
 
-  const symbol = symbols[currency] || `${currency} `;
-  return `${symbol}${amount.toLocaleString("en-US", {
+export function formatCurrency(amount: number, currency = DEFAULT_CURRENCY): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  const sign = safe < 0 ? "-" : "";
+  const symbol = getCurrencySymbol(currency);
+  const absFormatted = Math.abs(safe).toLocaleString("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  })}`;
+  });
+  return `${sign}${symbol}${absFormatted}`;
 }

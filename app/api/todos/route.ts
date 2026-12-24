@@ -1,233 +1,178 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import {
-  encodePlannerDescription,
-  parsePlannerTask,
-  PlannerMeta,
-  SubTask,
-  TimeBlock,
-} from "@/lib/planner-utils";
+import { requireAuth, handleApiError } from "@/lib/api-utils";
 
 export const dynamic = "force-dynamic";
 
+const VALID_STATUSES = new Set(["PENDING", "COMPLETED"]);
+const VALID_PRIORITIES = new Set(["HIGH", "MEDIUM", "LOW"]);
+const PRIORITY_RANK: Record<string, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+const LEGACY_META_RE = /\s*<!--PLANNER_META:[\s\S]*?-->\s*/g;
+
+function cleanLegacyDescription(desc?: string | null): string | null {
+  if (!desc) return null;
+  const cleaned = desc.replace(LEGACY_META_RE, "").trim();
+  return cleaned || null;
+}
+
+function parseOptionalDate(val: unknown): Date | null | undefined {
+  if (val === undefined) return undefined;
+  if (val === null || val === "") return null;
+  const d = new Date(String(val));
+  return Number.isNaN(d.getTime()) ? undefined : d;
+}
+
 export async function GET(request: NextRequest) {
+  const denied = await requireAuth(request);
+  if (denied) return denied;
   try {
     const { searchParams } = new URL(request.url);
-    const status = searchParams.get("status"); // "PENDING" | "COMPLETED" | "ALL"
+    const status = searchParams.get("status");
     const priority = searchParams.get("priority");
-    const block = searchParams.get("block"); // "MORNING" | "AFTERNOON" | "EVENING" | "ANYTIME"
 
     const where: any = {};
-    if (status && status !== "ALL") where.status = status;
-    if (priority && priority !== "ALL") where.priority = priority;
+    if (status && VALID_STATUSES.has(status)) where.status = status;
+    if (priority && VALID_PRIORITIES.has(priority)) where.priority = priority;
 
-    const rawTodos = await db.todoTask.findMany({
+    const raw = await db.todoTask.findMany({
       where,
-      orderBy: [{ status: "asc" }, { priority: "desc" }, { createdAt: "desc" }],
+      orderBy: [{ createdAt: "desc" }],
       take: 200,
     });
 
-    let todos = rawTodos.map(parsePlannerTask);
-
-    if (block && block !== "ALL") {
-      todos = todos.filter((t) => t.timeBlock === block);
-    }
+    // Sort: PENDING first, then HIGH -> MEDIUM -> LOW, then earliest dueDate, then newest
+    const todos = raw
+      .map((t) => ({ ...t, description: cleanLegacyDescription(t.description) }))
+      .sort((a, b) => {
+        if (a.status !== b.status) return a.status === "PENDING" ? -1 : 1;
+        const pa = PRIORITY_RANK[a.priority] ?? 1;
+        const pb = PRIORITY_RANK[b.priority] ?? 1;
+        if (pa !== pb) return pa - pb;
+        if (a.dueDate && b.dueDate) return a.dueDate.getTime() - b.dueDate.getTime();
+        if (a.dueDate) return -1;
+        if (b.dueDate) return 1;
+        return b.createdAt.getTime() - a.createdAt.getTime();
+      });
 
     return NextResponse.json({ success: true, count: todos.length, todos });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+  } catch (error) {
+    console.error("Error fetching todos:", error);
+    return NextResponse.json({ success: false, error: "Failed to load tasks" }, { status: 500 });
   }
 }
 
 export async function POST(request: NextRequest) {
+  const denied = await requireAuth(request);
+  if (denied) return denied;
   try {
     const body = await request.json();
-    const {
-      title,
-      description = "",
-      priority = "MEDIUM",
-      dueDate,
-      timeBlock = "ANYTIME",
-      isFrog = false,
-      estimatedMinutes = 30,
-      subtasks = [],
-      category = "General",
-    } = body;
-
-    if (!title || !title.trim()) {
+    const title = typeof body?.title === "string" ? body.title.trim() : "";
+    if (!title) {
       return NextResponse.json({ success: false, error: "Task title is required" }, { status: 400 });
     }
 
-    const meta: PlannerMeta = {
-      timeBlock,
-      isFrog: Boolean(isFrog),
-      estimatedMinutes: Number(estimatedMinutes) || 30,
-      subtasks,
-      category,
-      completedAt: null,
-    };
+    const priority = VALID_PRIORITIES.has(body.priority) ? body.priority : "MEDIUM";
+    const description =
+      typeof body.description === "string" && body.description.trim()
+        ? body.description.trim()
+        : null;
+    const dueDate = parseOptionalDate(body.dueDate);
+    if (body.dueDate && dueDate === undefined) {
+      return NextResponse.json({ success: false, error: "Invalid due date" }, { status: 400 });
+    }
 
-    const finalDescription = encodePlannerDescription(description, meta);
-
-    const rawTodo = await db.todoTask.create({
+    const todo = await db.todoTask.create({
       data: {
-        title: title.trim(),
-        description: finalDescription,
-        priority: ["HIGH", "MEDIUM", "LOW"].includes(priority) ? priority : "MEDIUM",
-        dueDate: dueDate ? new Date(dueDate) : null,
+        title,
+        description,
+        priority,
+        status: "PENDING",
+        dueDate: dueDate ?? null,
       },
     });
 
-    const todo = parsePlannerTask(rawTodo);
     return NextResponse.json({ success: true, todo });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+  } catch (error) {
+    console.error("Error creating todo:", error);
+    return NextResponse.json({ success: false, error: "Failed to create task" }, { status: 500 });
   }
 }
 
 export async function PUT(request: NextRequest) {
+  const denied = await requireAuth(request);
+  if (denied) return denied;
   try {
     const body = await request.json();
-    const {
-      id,
-      title,
-      description,
-      status,
-      priority,
-      dueDate,
-      timeBlock,
-      isFrog,
-      estimatedMinutes,
-      subtasks,
-      category,
-      action,
-      subtaskId,
-      batchAllocations,
-    } = body;
+    const id = typeof body?.id === "string" ? body.id.trim() : "";
+    if (!id) {
+      return NextResponse.json({ success: false, error: "Task id is required" }, { status: 400 });
+    }
 
-    // Handle BATCH_SCHEDULE update from AI Day Planner
-    if (action === "BATCH_SCHEDULE" && Array.isArray(batchAllocations)) {
-      const validAllocs = batchAllocations.filter((a: any) => a?.id);
-      // Fetch all records concurrently
-      const currentRecords = await Promise.all(
-        validAllocs.map((alloc: any) => db.todoTask.findUnique({ where: { id: alloc.id } }))
-      );
-      // Build update operations
-      const updateOps = validAllocs
-        .map((alloc: any, idx: number) => {
-          const current = currentRecords[idx];
-          if (!current) return null;
-          const parsed = parsePlannerTask(current);
-          const nextMeta: PlannerMeta = {
-            timeBlock: alloc.timeBlock || parsed.timeBlock,
-            isFrog: alloc.isFrog !== undefined ? alloc.isFrog : parsed.isFrog,
-            estimatedMinutes: alloc.estimatedMinutes || parsed.estimatedMinutes,
-            subtasks: parsed.subtasks,
-            category: parsed.category,
-            completedAt: parsed.completedAt,
-          };
-          return db.todoTask.update({
-            where: { id: alloc.id },
-            data: {
-              description: encodePlannerDescription(parsed.cleanDescription || '', nextMeta),
-            },
-          });
-        })
-        .filter(Boolean);
-      // Execute all updates atomically in a single transaction
-      if (updateOps.length > 0) {
-        await db.$transaction(updateOps as any[]);
+    const data: Record<string, any> = {};
+    if (body.title !== undefined) {
+      const title = typeof body.title === "string" ? body.title.trim() : "";
+      if (!title) {
+        return NextResponse.json({ success: false, error: "Task title cannot be empty" }, { status: 400 });
       }
-      return NextResponse.json({ success: true, message: "Batch schedule updated successfully" });
+      data.title = title;
+    }
+    if (body.description !== undefined) {
+      data.description =
+        typeof body.description === "string" && body.description.trim()
+          ? body.description.trim()
+          : null;
+    }
+    if (body.status !== undefined) {
+      if (!VALID_STATUSES.has(body.status)) {
+        return NextResponse.json({ success: false, error: "Invalid status" }, { status: 400 });
+      }
+      data.status = body.status;
+    }
+    if (body.priority !== undefined) {
+      if (!VALID_PRIORITIES.has(body.priority)) {
+        return NextResponse.json({ success: false, error: "Invalid priority" }, { status: 400 });
+      }
+      data.priority = body.priority;
+    }
+    if (body.dueDate !== undefined) {
+      const parsed = parseOptionalDate(body.dueDate);
+      if (parsed === undefined) {
+        return NextResponse.json({ success: false, error: "Invalid due date" }, { status: 400 });
+      }
+      data.dueDate = parsed;
     }
 
-    if (!id) return NextResponse.json({ success: false, error: "Task ID is required" }, { status: 400 });
-
-    const existing = await db.todoTask.findUnique({ where: { id } });
-    if (!existing) return NextResponse.json({ success: false, error: "Task not found" }, { status: 404 });
-
-    const currentParsed = parsePlannerTask(existing);
-
-    // Handle TOGGLE_SUBTASK
-    if (action === "TOGGLE_SUBTASK" && subtaskId) {
-      const nextSubtasks = currentParsed.subtasks.map((st) =>
-        st.id === subtaskId ? { ...st, isCompleted: !st.isCompleted } : st
-      );
-      const allDone = nextSubtasks.length > 0 && nextSubtasks.every((st) => st.isCompleted);
-      const nextMeta: PlannerMeta = {
-        timeBlock: currentParsed.timeBlock,
-        isFrog: currentParsed.isFrog,
-        estimatedMinutes: currentParsed.estimatedMinutes,
-        subtasks: nextSubtasks,
-        category: currentParsed.category,
-        completedAt: allDone ? new Date().toISOString() : currentParsed.completedAt,
-      };
-
-      const updated = await db.todoTask.update({
-        where: { id },
-        data: {
-          description: encodePlannerDescription(currentParsed.cleanDescription, nextMeta),
-          status: allDone ? "COMPLETED" : currentParsed.status,
-        },
-      });
-      return NextResponse.json({ success: true, todo: parsePlannerTask(updated) });
-    }
-
-    // Merge meta
-    const nextMeta: PlannerMeta = {
-      timeBlock: timeBlock !== undefined ? timeBlock : currentParsed.timeBlock,
-      isFrog: isFrog !== undefined ? Boolean(isFrog) : currentParsed.isFrog,
-      estimatedMinutes:
-        estimatedMinutes !== undefined ? Number(estimatedMinutes) : currentParsed.estimatedMinutes,
-      subtasks: subtasks !== undefined ? subtasks : currentParsed.subtasks,
-      category: category !== undefined ? category : currentParsed.category,
-      completedAt:
-        status === "COMPLETED"
-          ? new Date().toISOString()
-          : status === "PENDING"
-          ? null
-          : currentParsed.completedAt,
-    };
-
-    const nextDesc =
-      description !== undefined
-        ? encodePlannerDescription(description, nextMeta)
-        : encodePlannerDescription(currentParsed.cleanDescription, nextMeta);
-
-    const updated = await db.todoTask.update({
-      where: { id },
-      data: {
-        ...(title !== undefined && { title }),
-        description: nextDesc,
-        ...(status !== undefined && { status }),
-        ...(priority !== undefined && { priority }),
-        ...(dueDate !== undefined && { dueDate: dueDate ? new Date(dueDate) : null }),
-      },
+    const updated = await db.todoTask.update({ where: { id }, data });
+    return NextResponse.json({
+      success: true,
+      todo: { ...updated, description: cleanLegacyDescription(updated.description) },
     });
-
-    return NextResponse.json({ success: true, todo: parsePlannerTask(updated) });
   } catch (error: any) {
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    if (error?.code === "P2025") {
+      return NextResponse.json({ success: false, error: "Task not found" }, { status: 404 });
+    }
+    console.error("Error updating todo:", error);
+    return NextResponse.json({ success: false, error: "Failed to update task" }, { status: 500 });
   }
 }
 
 export async function DELETE(request: NextRequest) {
+  const denied = await requireAuth(request);
+  if (denied) return denied;
   try {
     const { searchParams } = new URL(request.url);
     const id = searchParams.get("id");
-
-    if (!id) return NextResponse.json({ success: false, error: "Task ID is required" }, { status: 400 });
-
-    try {
-      await db.todoTask.delete({ where: { id } });
-    } catch (deleteErr: any) {
-      if (deleteErr?.code === "P2025") {
-        return NextResponse.json({ success: false, error: "Task not found" }, { status: 404 });
-      }
-      throw deleteErr;
+    if (!id) {
+      return NextResponse.json({ success: false, error: "Task id is required" }, { status: 400 });
     }
-    return NextResponse.json({ success: true, message: "Task deleted" });
+
+    await db.todoTask.delete({ where: { id } });
+    return NextResponse.json({ success: true });
   } catch (error: any) {
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    if (error?.code === "P2025") {
+      return NextResponse.json({ success: false, error: "Task not found" }, { status: 404 });
+    }
+    console.error("Error deleting todo:", error);
+    return NextResponse.json({ success: false, error: "Failed to delete task" }, { status: 500 });
   }
 }

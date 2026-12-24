@@ -1,91 +1,51 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { computeMonthlyStats, computeYearlyStats } from "@/lib/finance-utils";
+import { executeDueRecurringBills, serializeBudget, toMoneyNumber } from "@/lib/ledger";
+import { getMytCurrentMonth, getMytCurrentYear, getMytYearRange } from "@/lib/date-utils";
+import { requireAuth, handleApiError } from "@/lib/api-utils";
+import { DEFAULT_CURRENCY } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
+  const denied = await requireAuth(request);
+  if (denied) return denied;
+
   try {
     const { searchParams } = new URL(request.url);
-    const month = searchParams.get("month") || new Date().toISOString().slice(0, 7); // "YYYY-MM"
-    const year = parseInt(searchParams.get("year") || String(new Date().getFullYear()), 10);
+    const monthParam = searchParams.get("month");
+    const month =
+      monthParam && /^\d{4}-(0[1-9]|1[0-2])$/.test(monthParam)
+        ? monthParam
+        : getMytCurrentMonth();
+    const parsedYear = parseInt(searchParams.get("year") || "", 10);
+    const year =
+      Number.isInteger(parsedYear) && parsedYear >= 2000 && parsedYear <= 2100
+        ? parsedYear
+        : getMytCurrentYear();
 
-    // 0. Auto-execute any due RecurringBills where autoExecute = true and nextDueDate <= now
-    try {
-      const now = new Date();
-      const dueBills = await db.recurringBill.findMany({
-        where: {
-          isActive: true,
-          autoExecute: true,
-          nextDueDate: { lte: now },
-        },
-      });
+    // Fetch ONLY non-sensitive display config (NEVER expose geminiApiKey or adminPasswordHash!)
+    const config = await db.appConfig.findUnique({
+      where: { id: "default" },
+      select: { defaultCurrency: true, theme: true },
+    });
+    const defaultCurrency = config?.defaultCurrency || DEFAULT_CURRENCY;
 
-      for (const bill of dueBills) {
-        const nextDue = new Date(bill.nextDueDate);
-        if (bill.frequency === "DAILY") nextDue.setDate(nextDue.getDate() + 1);
-        else if (bill.frequency === "WEEKLY") nextDue.setDate(nextDue.getDate() + 7);
-        else if (bill.frequency === "YEARLY") nextDue.setFullYear(nextDue.getFullYear() + 1);
-        else nextDue.setMonth(nextDue.getMonth() + 1);
+    // Optimistic-locked auto-execution of due recurring bills (race-safe across concurrent tabs)
+    await executeDueRecurringBills(defaultCurrency).catch((err) => {
+      console.warn("Recurring bill auto-execution warning:", err);
+    });
 
-        await db.$transaction(async (tx) => {
-          await tx.transaction.create({
-            data: {
-              amount: bill.amount,
-              type: bill.type,
-              category: bill.category,
-              subCategory: bill.subCategory,
-              description: `${bill.name} (Auto Recurring)`,
-              source: "RECURRING",
-              currency: "MYR",
-              accountId: bill.accountId || null,
-              date: bill.nextDueDate,
-            },
-          });
+    const reqYear = Number(month.slice(0, 4));
+    const minYear = Math.min(year, reqYear);
+    const maxYear = Math.max(year, reqYear);
+    const { start: yearStart } = getMytYearRange(minYear);
+    const { end: yearEnd } = getMytYearRange(maxYear);
 
-          if (bill.accountId) {
-            if (bill.type === "EXPENSE") {
-              await tx.account.update({
-                where: { id: bill.accountId },
-                data: { balance: { decrement: bill.amount } },
-              });
-            } else if (bill.type === "INCOME") {
-              await tx.account.update({
-                where: { id: bill.accountId },
-                data: { balance: { increment: bill.amount } },
-              });
-            }
-          }
-
-          await tx.recurringBill.update({
-            where: { id: bill.id },
-            data: {
-              lastPaidDate: bill.nextDueDate,
-              nextDueDate: nextDue,
-            },
-          });
-        });
-      }
-    } catch (recErr) {
-      console.warn("Recurring bill auto-execution warning:", recErr);
-    }
-
-    // Filter transactions to the target year (plus requested month if in a different year)
-    const [reqYear] = month.split("-").map(Number);
-    const minYear = Math.min(year, reqYear || year);
-    const maxYear = Math.max(year, reqYear || year);
-    const yearStart = new Date(minYear, 0, 1, 0, 0, 0, 0);
-    const yearEnd = new Date(maxYear, 11, 31, 23, 59, 59, 999);
-
-    // Parallel fetch transactions, budgets, and config
-    const [rawTransactions, budgets, config] = await Promise.all([
+    const [rawTransactions, budgets] = await Promise.all([
       db.transaction.findMany({
-        where: {
-          date: {
-            gte: yearStart,
-            lte: yearEnd,
-          },
-        },
+        where: { date: { gte: yearStart, lte: yearEnd } },
         select: {
           id: true,
           amount: true,
@@ -96,18 +56,16 @@ export async function GET(request: NextRequest) {
         },
         orderBy: { date: "desc" },
       }),
-      db.categoryBudget.findMany(),
-      db.appConfig.findFirst(),
+      db.categoryBudget.findMany({ orderBy: { category: "asc" } }),
     ]);
 
-    // Format for calculations
     const transactions = rawTransactions.map((t) => ({
       ...t,
+      amount: toMoneyNumber(t.amount),
       date: t.date.toISOString(),
       source: "WEB_MANUAL",
     }));
 
-    // Compute monthly and yearly stats
     const monthly = computeMonthlyStats(transactions as any, month);
     const yearly = computeYearlyStats(transactions as any, year);
 
@@ -115,14 +73,13 @@ export async function GET(request: NextRequest) {
       success: true,
       monthly,
       yearly,
-      budgets,
-      config: config || { defaultCurrency: "MYR" },
+      budgets: budgets.map(serializeBudget),
+      config: {
+        defaultCurrency,
+        theme: config?.theme || "dark",
+      },
     });
-  } catch (error: any) {
-    console.error("Error fetching financial stats:", error);
-    return NextResponse.json(
-      { success: false, error: error.message || "Failed to fetch stats" },
-      { status: 500 }
-    );
+  } catch (error) {
+    return handleApiError(error, "Failed to fetch financial stats");
   }
 }

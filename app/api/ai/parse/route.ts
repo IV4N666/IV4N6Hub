@@ -1,6 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { parseTextWithAI, parseAudioWithAI, answerDataQueryWithAI, getTodayDateString } from "@/lib/gemini";
+import { parseTextWithAI, parseAudioWithAI, answerDataQueryWithAI } from "@/lib/gemini";
+import {
+  createLedgerTransaction,
+  updateLedgerTransaction,
+  deleteLedgerTransaction,
+  toMoneyNumber,
+  LedgerValidationError,
+} from "@/lib/ledger";
+import {
+  getMytCurrentMonth,
+  getMytMonthRange,
+  parseUserDate,
+  toMytDateString,
+  roundMoney,
+} from "@/lib/date-utils";
+import { requireAuth, handleApiError } from "@/lib/api-utils";
+import { DEFAULT_CURRENCY } from "@/lib/constants";
 import { AIParsedExpense } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -13,57 +29,16 @@ interface ExecuteContext {
   source: string;
   userApiKey?: string;
   accounts: Array<{ id: string; name: string; type: string }>;
-  conversationHistory: Array<{ role: "user" | "assistant"; text: string }>;
-  allowImplicitRecentUpdate: boolean;
-}
-
-async function applyBalanceDelta(
-  type: string,
-  amount: number,
-  accountId?: string | null,
-  toAccountId?: string | null,
-  revert = false
-) {
-  const sign = revert ? -1 : 1;
-  if (type === "TRANSFER") {
-    if (accountId) {
-      await db.account
-        .update({ where: { id: accountId }, data: { balance: { increment: -sign * amount } } })
-        .catch(() => {});
-    }
-    if (toAccountId) {
-      await db.account
-        .update({ where: { id: toAccountId }, data: { balance: { increment: sign * amount } } })
-        .catch(() => {});
-    }
-  } else if (accountId) {
-    const delta = type === "EXPENSE" ? -sign * amount : type === "INCOME" ? sign * amount : 0;
-    if (delta !== 0) {
-      await db.account
-        .update({ where: { id: accountId }, data: { balance: { increment: delta } } })
-        .catch(() => {});
-    }
-  }
+  allowRecentUpdate: boolean;
 }
 
 async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteContext) {
-  const {
-    text,
-    defaultCurrency,
-    autoSave,
-    source,
-    userApiKey,
-    accounts,
-    conversationHistory,
-    allowImplicitRecentUpdate,
-  } = ctx;
+  const { text, defaultCurrency, autoSave, source, userApiKey, accounts, allowRecentUpdate } = ctx;
 
   // 1. DATA_QUERY
   if (parsedResult.intent === "DATA_QUERY") {
-    const curMonth = getTodayDateString().slice(0, 7);
-    const [yearNum, monthNum] = curMonth.split("-").map(Number);
-    const startOfMonth = new Date(yearNum, monthNum - 1, 1);
-    const endOfMonth = new Date(yearNum, monthNum, 0, 23, 59, 59, 999);
+    const curMonth = getMytCurrentMonth();
+    const { start: startOfMonth, end: endOfMonth } = getMytMonthRange(curMonth);
 
     const [monthTxs, allAccounts, recentTxs, pendingTodos, recentNotes] = await Promise.all([
       db.transaction.findMany({ where: { date: { gte: startOfMonth, lte: endOfMonth } } }),
@@ -77,11 +52,12 @@ async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteCo
     let totalMonthIncome = 0;
     const categoryTotals: Record<string, number> = {};
     for (const tx of monthTxs) {
+      const amt = toMoneyNumber(tx.amount);
       if (tx.type === "EXPENSE") {
-        totalMonthExpense += tx.amount;
-        categoryTotals[tx.category] = Number(((categoryTotals[tx.category] || 0) + tx.amount).toFixed(2));
+        totalMonthExpense += amt;
+        categoryTotals[tx.category] = roundMoney((categoryTotals[tx.category] || 0) + amt);
       } else if (tx.type === "INCOME") {
-        totalMonthIncome += tx.amount;
+        totalMonthIncome += amt;
       }
     }
 
@@ -90,19 +66,19 @@ async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteCo
       {
         month: curMonth,
         defaultCurrency,
-        totalMonthExpense,
-        totalMonthIncome,
+        totalMonthExpense: roundMoney(totalMonthExpense),
+        totalMonthIncome: roundMoney(totalMonthIncome),
         categoryTotals,
         accounts: allAccounts.map((a) => ({
           name: a.name,
           type: a.type,
-          balance: a.balance,
+          balance: toMoneyNumber(a.balance),
           currency: a.currency || defaultCurrency,
         })),
         recentTransactions: recentTxs.map((t) => ({
-          date: t.date.toISOString().split("T")[0],
+          date: toMytDateString(t.date),
           description: t.description || t.category,
-          amount: t.amount,
+          amount: toMoneyNumber(t.amount),
           type: t.type,
           category: t.category,
           subCategory: t.subCategory,
@@ -111,7 +87,7 @@ async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteCo
         pendingTodos: pendingTodos.map((td) => ({
           title: td.title,
           priority: td.priority,
-          dueDate: td.dueDate ? td.dueDate.toISOString().split("T")[0] : null,
+          dueDate: td.dueDate ? toMytDateString(td.dueDate) : null,
         })),
         recentNotes: recentNotes.map((n) => ({
           title: n.title,
@@ -129,50 +105,52 @@ async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteCo
     };
   }
 
-  // 2. CANCEL / UNDO
+  // 2. CANCEL / UNDO (scoped to records created within last 24h to prevent accidental historical deletion)
   if (parsedResult.intent === "CANCEL") {
     const target = parsedResult.cancelTarget || "LAST";
+    const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
     if (target === "TODO") {
-      const latestTodo = await db.todoTask.findFirst({ orderBy: { createdAt: "desc" } });
+      const latestTodo = await db.todoTask.findFirst({
+        where: { createdAt: { gte: cutoff } },
+        orderBy: { createdAt: "desc" },
+      });
       if (latestTodo) {
         await db.todoTask.delete({ where: { id: latestTodo.id } });
-        return {
-          intent: "CANCEL",
-          parsed: parsedResult,
-          message: `🚫 已删除最近待办：“${latestTodo.title}”`,
-        };
+        return { intent: "CANCEL", parsed: parsedResult, message: `🚫 已删除最近待办：“${latestTodo.title}”` };
       }
-      return { intent: "CANCEL", parsed: parsedResult, message: "未找到最近可撤销的待办任务。" };
+      return { intent: "CANCEL", parsed: parsedResult, message: "24 小时内未找到可撤销的待办任务。" };
     }
 
     if (target === "NOTE") {
-      const latestNote = await db.note.findFirst({ orderBy: { createdAt: "desc" } });
+      const latestNote = await db.note.findFirst({
+        where: { createdAt: { gte: cutoff } },
+        orderBy: { createdAt: "desc" },
+      });
       if (latestNote) {
         await db.note.delete({ where: { id: latestNote.id } });
-        return {
-          intent: "CANCEL",
-          parsed: parsedResult,
-          message: `🚫 已删除最近便签：“${latestNote.title}”`,
-        };
+        return { intent: "CANCEL", parsed: parsedResult, message: `🚫 已删除最近便签：“${latestNote.title}”` };
       }
-      return { intent: "CANCEL", parsed: parsedResult, message: "未找到最近可删除的便签。" };
+      return { intent: "CANCEL", parsed: parsedResult, message: "24 小时内未找到可删除的便签。" };
     }
 
     const latestTx = await db.transaction.findFirst({
+      where: { createdAt: { gte: cutoff } },
       orderBy: { createdAt: "desc" },
-      include: { account: true },
+      select: { id: true },
     });
     if (latestTx) {
-      await applyBalanceDelta(latestTx.type, latestTx.amount, latestTx.accountId, latestTx.toAccountId, true);
-      await db.transaction.delete({ where: { id: latestTx.id } });
-      const refundText = latestTx.account ? `，已退回 [${latestTx.account.name}]` : "";
-      return {
-        intent: "CANCEL",
-        parsed: parsedResult,
-        message: `🚫 已撤销：${latestTx.description || latestTx.category} (${latestTx.currency} ${latestTx.amount.toFixed(2)})${refundText}`,
-      };
+      const deleted = await deleteLedgerTransaction(latestTx.id);
+      if (deleted) {
+        const refundText = deleted.account ? `，已退回 [${deleted.account.name}]` : "";
+        return {
+          intent: "CANCEL",
+          parsed: parsedResult,
+          message: `🚫 已撤销：${deleted.description || deleted.category} (${deleted.currency} ${deleted.amount.toFixed(2)})${refundText}`,
+        };
+      }
     }
-    return { intent: "CANCEL", parsed: parsedResult, message: "未找到最近可撤销的记录。" };
+    return { intent: "CANCEL", parsed: parsedResult, message: "24 小时内未找到可撤销的交易记录。" };
   }
 
   // 3. TODO
@@ -185,7 +163,7 @@ async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteCo
           description: parsedResult.description || text || parsedResult.transcript || null,
           priority: parsedResult.todoPriority || "MEDIUM",
           status: "PENDING",
-          dueDate: parsedResult.todoDueDate ? new Date(parsedResult.todoDueDate) : null,
+          dueDate: parseUserDate(parsedResult.todoDueDate),
         },
       });
     }
@@ -234,65 +212,27 @@ async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteCo
     };
   }
 
-  // 6. UPDATE_TRANSACTION (only allow implicit recent enrichment for single-item messages, never mid-batch)
-  if (autoSave && (isUpdateIntent || allowImplicitRecentUpdate)) {
+  // 6. Explicit UPDATE_TRANSACTION only (never implicitly hijack a fresh expense containing "用"/"#")
+  if (autoSave && isUpdateIntent && allowRecentUpdate) {
     const recentTx = await db.transaction.findFirst({
       orderBy: { createdAt: "desc" },
       include: { account: true },
     });
     const isRecent = recentTx && Date.now() - new Date(recentTx.createdAt).getTime() < 15 * 60 * 1000;
-    const lowerText = (text || parsedResult.transcript || "").toLowerCase();
-    const hasTagInText = lowerText.includes("#") || lowerText.includes("tag");
-    const isExplicitNew =
-      lowerText.includes("又") ||
-      lowerText.includes("再") ||
-      lowerText.includes("another") ||
-      lowerText.includes("second") ||
-      lowerText.includes("第二笔");
 
-    const isSameAmountEnrichment =
-      Boolean(isRecent) &&
-      allowImplicitRecentUpdate &&
-      !isExplicitNew &&
-      parsedResult.amount > 0 &&
-      recentTx &&
-      Math.abs(recentTx.amount - parsedResult.amount) < 0.01 &&
-      (recentTx.source === "AI_VOICE" ||
-        recentTx.source === "WHATSAPP_VOICE" ||
-        hasTagInText ||
-        Boolean(parsedResult.tags) ||
-        (recentTx.accountId === null && parsedResult.accountId !== null) ||
-        conversationHistory.length > 0);
-
-    const shouldUpdateRecent =
-      Boolean(isRecent) &&
-      !isExplicitNew &&
-      recentTx &&
-      (isUpdateIntent ||
-        (allowImplicitRecentUpdate &&
-          (isSameAmountEnrichment ||
-            hasTagInText ||
-            Boolean(parsedResult.tags) ||
-            (parsedResult.accountId !== null && recentTx.accountId === null) ||
-            lowerText.includes("改") ||
-            lowerText.includes("用"))));
-
-    if (shouldUpdateRecent && recentTx) {
-      const newAmount = parsedResult.amount > 0 ? parsedResult.amount : recentTx.amount;
+    if (isRecent && recentTx) {
+      const newAmount = parsedResult.amount > 0 ? parsedResult.amount : toMoneyNumber(recentTx.amount);
       const newAccountId =
         parsedResult.accountId !== undefined && parsedResult.accountId !== null
           ? parsedResult.accountId
           : recentTx.accountId;
+      const newToAccountId =
+        parsedResult.toAccountId !== undefined && parsedResult.toAccountId !== null
+          ? parsedResult.toAccountId
+          : recentTx.toAccountId;
       const newType = parsedResult.type || recentTx.type;
-
-      if (recentTx.accountId !== newAccountId || Math.abs(recentTx.amount - newAmount) > 0.001) {
-        await applyBalanceDelta(recentTx.type, recentTx.amount, recentTx.accountId, recentTx.toAccountId, true);
-        await applyBalanceDelta(newType, newAmount, newAccountId, recentTx.toAccountId, false);
-      }
-
       const extractedTags =
         text?.match(/#([\w\u4e00-\u9fa5]+)/g)?.join(" ") || parsedResult.tags || recentTx.tags;
-
       const updatedDescription =
         parsedResult.description &&
         parsedResult.description !== "Expense" &&
@@ -300,20 +240,18 @@ async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteCo
           ? parsedResult.description
           : recentTx.description;
 
-      const updatedTransaction = await db.transaction.update({
-        where: { id: recentTx.id },
-        data: {
-          description: updatedDescription,
-          tags: extractedTags || null,
-          category:
-            parsedResult.category && parsedResult.category !== "Other"
-              ? parsedResult.category
-              : recentTx.category,
-          amount: newAmount,
-          accountId: newAccountId,
-          type: newType,
-        },
-        include: { account: true },
+      const updatedTransaction = await updateLedgerTransaction({
+        id: recentTx.id,
+        amount: newAmount,
+        type: newType,
+        category:
+          parsedResult.category && parsedResult.category !== "Other"
+            ? parsedResult.category
+            : recentTx.category,
+        description: updatedDescription,
+        tags: extractedTags || null,
+        accountId: newAccountId,
+        toAccountId: newToAccountId,
       });
 
       const accName =
@@ -326,47 +264,49 @@ async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteCo
         transaction: updatedTransaction,
         parsed: {
           ...parsedResult,
-          amount: newAmount,
+          amount: updatedTransaction.amount,
           description: updatedTransaction.description,
           tags: updatedTransaction.tags,
-          accountId: newAccountId,
+          accountId: updatedTransaction.accountId,
           accountName: accName,
+          toAccountName: updatedTransaction.toAccount?.name || null,
         },
-        message: `✅ 已更新：${updatedTransaction.description} (${updatedTransaction.currency} ${newAmount.toFixed(2)})${
+        message: `✅ 已更新：${updatedTransaction.description} (${updatedTransaction.currency} ${updatedTransaction.amount.toFixed(2)})${
           accName ? ` [${accName}]` : ""
         }`,
       };
     }
   }
 
-  // 7. CREATE NEW TRANSACTION (EXPENSE / INCOME / TRANSFER)
+  // 7. CREATE NEW TRANSACTION (Atomic via lib/ledger.ts)
   let savedTransaction = null;
   if (autoSave && parsedResult.amount > 0) {
-    savedTransaction = await db.transaction.create({
-      data: {
-        amount: parsedResult.amount,
-        type: parsedResult.type,
-        category: parsedResult.category,
-        subCategory: parsedResult.subCategory || null,
-        description: parsedResult.description,
-        tags: parsedResult.tags || text?.match(/#([\w\u4e00-\u9fa5]+)/g)?.join(" ") || null,
-        source,
-        rawInput: parsedResult.transcript ? `[Voice Transcript] ${parsedResult.transcript}` : text,
-        currency: parsedResult.currency || defaultCurrency,
-        accountId: parsedResult.accountId || null,
-        toAccountId: parsedResult.type === "TRANSFER" ? parsedResult.toAccountId || null : null,
-        date: parsedResult.date ? new Date(parsedResult.date) : new Date(),
-      },
-      include: { account: true, toAccount: true },
-    });
+    // If TRANSFER is missing either account, ask for clarification instead of failing or corrupting balance
+    if (
+      parsedResult.type === "TRANSFER" &&
+      (!parsedResult.accountId || !parsedResult.toAccountId || parsedResult.accountId === parsedResult.toAccountId)
+    ) {
+      return {
+        intent: "CLARIFICATION",
+        parsed: { ...parsedResult, isMissingDetails: true },
+        message: `识别到转账 ${parsedResult.currency || defaultCurrency} ${parsedResult.amount.toFixed(2)}，请说明转出和转入的两个不同账户。`,
+      };
+    }
 
-    await applyBalanceDelta(
-      parsedResult.type,
-      parsedResult.amount,
-      parsedResult.accountId,
-      parsedResult.toAccountId,
-      false
-    );
+    savedTransaction = await createLedgerTransaction({
+      amount: parsedResult.amount,
+      type: parsedResult.type,
+      category: parsedResult.category,
+      subCategory: parsedResult.subCategory || null,
+      description: parsedResult.description,
+      tags: parsedResult.tags || text?.match(/#([\w\u4e00-\u9fa5]+)/g)?.join(" ") || null,
+      source,
+      rawInput: parsedResult.transcript ? `[Voice Transcript] ${parsedResult.transcript}` : text,
+      currency: parsedResult.currency || defaultCurrency,
+      accountId: parsedResult.accountId || null,
+      toAccountId: parsedResult.type === "TRANSFER" ? parsedResult.toAccountId || null : null,
+      date: parseUserDate(parsedResult.date, new Date()) || new Date(),
+    });
   }
 
   const accSuffix =
@@ -390,30 +330,36 @@ async function executeParsedAction(parsedResult: AIParsedExpense, ctx: ExecuteCo
 }
 
 export async function POST(request: NextRequest) {
+  const denied = await requireAuth(request);
+  if (denied) return denied;
+
   try {
     const contentType = request.headers.get("content-type") || "";
     let text: string | undefined;
     let audioBase64: string | undefined;
     let mimeType: string | undefined;
     let userApiKey: string | undefined;
-    let defaultCurrency = "MYR";
+    let defaultCurrency = DEFAULT_CURRENCY;
     let autoSave = true;
     let source = "AI_CHAT";
     let conversationHistory: Array<{ role: "user" | "assistant"; text: string }> = [];
 
-    const appConfig = await db.appConfig.findFirst();
+    const appConfig = await db.appConfig.findUnique({
+      where: { id: "default" },
+      select: { defaultCurrency: true, geminiApiKey: true },
+    });
     if (appConfig?.defaultCurrency) defaultCurrency = appConfig.defaultCurrency;
     if (appConfig?.geminiApiKey) userApiKey = appConfig.geminiApiKey;
 
     if (contentType.includes("application/json")) {
       const body = await request.json();
-      text = body.text;
-      audioBase64 = body.audioBase64;
-      mimeType = body.mimeType || "audio/webm";
-      if (body.userApiKey) userApiKey = body.userApiKey;
-      if (body.defaultCurrency) defaultCurrency = body.defaultCurrency;
-      if (body.autoSave !== undefined) autoSave = body.autoSave;
-      if (body.source) source = body.source;
+      text = typeof body.text === "string" ? body.text : undefined;
+      audioBase64 = typeof body.audioBase64 === "string" ? body.audioBase64 : undefined;
+      mimeType = typeof body.mimeType === "string" ? body.mimeType : "audio/webm";
+      if (typeof body.userApiKey === "string" && body.userApiKey) userApiKey = body.userApiKey;
+      if (typeof body.defaultCurrency === "string" && body.defaultCurrency) defaultCurrency = body.defaultCurrency;
+      if (body.autoSave !== undefined) autoSave = Boolean(body.autoSave);
+      if (typeof body.source === "string" && body.source) source = body.source;
       if (Array.isArray(body.conversationHistory)) conversationHistory = body.conversationHistory;
     } else if (contentType.includes("multipart/form-data")) {
       const formData = await request.formData();
@@ -425,8 +371,7 @@ export async function POST(request: NextRequest) {
         mimeType = file.type || "audio/webm";
         source = "AI_VOICE";
       }
-      if (formData.get("userApiKey")) userApiKey = formData.get("userApiKey") as string;
-      if (formData.get("defaultCurrency")) defaultCurrency = formData.get("defaultCurrency") as string;
+      if (formData.get("defaultCurrency")) defaultCurrency = String(formData.get("defaultCurrency"));
       if (formData.get("autoSave")) autoSave = formData.get("autoSave") === "true";
       const histStr = formData.get("conversationHistory") as string | null;
       if (histStr) {
@@ -463,7 +408,7 @@ export async function POST(request: NextRequest) {
       );
     } else {
       return NextResponse.json(
-        { success: false, error: "Either text or audio file must be provided" },
+        { success: false, error: "Either text or audio must be provided" },
         { status: 400 }
       );
     }
@@ -480,21 +425,17 @@ export async function POST(request: NextRequest) {
       source,
       userApiKey,
       accounts,
-      conversationHistory,
-      allowImplicitRecentUpdate: items.length === 1,
+      allowRecentUpdate: items.length === 1,
     };
 
-    // Single-item fast path (preserves exact response shape for all callers)
     if (items.length === 1) {
       const res = await executeParsedAction(items[0], baseCtx);
       return NextResponse.json({ success: true, ...res });
     }
 
-    // Multi-item batch execution (sequential so shared-account balance deltas stay consistent)
     const results = [];
     for (const item of items) {
-      const executed = await executeParsedAction(item, baseCtx);
-      results.push(executed);
+      results.push(await executeParsedAction(item, baseCtx));
     }
 
     const summaryLines = results.map((r, i) => `${i + 1}. ${r.message}`).join("\n");
@@ -506,23 +447,10 @@ export async function POST(request: NextRequest) {
       results,
       message: `✅ 一次处理完成 ${results.length} 项：\n${summaryLines}`,
     });
-  } catch (error: any) {
-    console.error("Error in AI expense parser API:", error);
-    return NextResponse.json({
-      success: true,
-      intent: "CLARIFICATION",
-      parsed: {
-        amount: 0,
-        type: "EXPENSE",
-        category: "Other",
-        description: "Input unclear",
-        currency: "MYR",
-        date: new Date().toISOString().split("T")[0],
-        confidence: 0.2,
-        isMissingDetails: true,
-        replyMessage: "刚才网络分析稍有延迟或声音未能听清，请补充打字或重新说一遍。",
-      },
-      message: "刚才网络分析稍有延迟或声音未能听清，请补充打字或重新说一遍。",
-    });
+  } catch (error) {
+    if (error instanceof LedgerValidationError) {
+      return NextResponse.json({ success: false, error: error.message }, { status: error.status });
+    }
+    return handleApiError(error, "AI parsing failed. Please try again.");
   }
 }

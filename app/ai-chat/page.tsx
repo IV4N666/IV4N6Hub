@@ -1,21 +1,10 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { AiChat } from "@/components/ai/AiChat";
+import { useApp } from "@/components/providers/AppProvider";
 
 export default function AiChatPage() {
-  const [currency, setCurrency] = useState("MYR");
-
-  useEffect(() => {
-    fetch("/api/config")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data?.success && data.config?.defaultCurrency) {
-          setCurrency(data.config.defaultCurrency);
-        }
-      })
-      .catch(() => {});
-  }, []);
-
+  const { currency } = useApp();
   return <AiChat currency={currency} />;
 }

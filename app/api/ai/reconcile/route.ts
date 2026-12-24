@@ -6,77 +6,78 @@ import {
   parseTextWithAI,
   analyzeUniversalFileWithAI,
 } from "@/lib/gemini";
+import {
+  createLedgerTransaction,
+  updateLedgerTransaction,
+  toMoneyNumber,
+  LedgerValidationError,
+} from "@/lib/ledger";
+import { parseUserDate, toMytDateString, roundMoney } from "@/lib/date-utils";
+import { requireAuth, parsePositiveAmount, handleApiError } from "@/lib/api-utils";
+import { formatCurrency } from "@/lib/category-meta";
+import { DEFAULT_CURRENCY } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-// Helper to normalize strings for comparison
-function cleanStr(str: string): string {
-  return (str || "")
-    .toLowerCase()
-    .replace(/[^\w\u4e00-\u9fa5]/g, "")
-    .trim();
+function normalizeCompact(str: string): string {
+  return (str || "").toLowerCase().replace(/[^\w\u4e00-\u9fa5]/g, "");
 }
 
-// Check if two descriptions share a significant word or token
+// Split tokens BEFORE stripping whitespace so multi-word merchant matching works properly
 function areDescriptionsSimilar(descA: string, descB: string): boolean {
-  const a = cleanStr(descA);
-  const b = cleanStr(descB);
+  const a = normalizeCompact(descA);
+  const b = normalizeCompact(descB);
   if (!a || !b) return false;
   if (a.includes(b) || b.includes(a)) return true;
 
-  // Split the already-cleaned `a` string to avoid re-processing descA
-  const tokensA = a.split(/\s+/).filter((t) => t.length >= 3);
-  for (const token of tokensA) {
-    if (b.includes(token)) return true;
-  }
-  return false;
+  const tokensA = (descA || "")
+    .toLowerCase()
+    .split(/[^a-z0-9\u4e00-\u9fa5]+/)
+    .filter((t) => t.length >= 3);
+  return tokensA.some((token) => b.includes(token));
 }
 
 export async function POST(request: NextRequest) {
+  const denied = await requireAuth(request);
+  if (denied) return denied;
+
   try {
     const body = await request.json();
     const { action = "ANALYZE" } = body;
 
-    // Hoist appConfig fetch once — reused by ANALYZE and RESOLVE_CLARIFICATION
-    let userApiKey: string | undefined;
-    try {
-      const config = await db.appConfig.findUnique({ where: { id: "default" } });
-      if (config?.geminiApiKey) userApiKey = config.geminiApiKey;
-    } catch (e) {
-      console.warn("Could not fetch appConfig for geminiApiKey:", e);
-    }
+    const config = await db.appConfig
+      .findUnique({
+        where: { id: "default" },
+        select: { geminiApiKey: true, defaultCurrency: true },
+      })
+      .catch(() => null);
+    const userApiKey = config?.geminiApiKey || undefined;
+    const defaultCurrency = config?.defaultCurrency || DEFAULT_CURRENCY;
 
-    // 1. ANALYZE: Parse statement via Gemini and cross-reference with DB
+    // 1. ANALYZE
     if (action === "ANALYZE") {
-      const { fileBase64, mimeType = "application/pdf", fileName, accountId, currency = "MYR" } = body;
-
-      if (!fileBase64) {
-        return NextResponse.json(
-          { success: false, error: "File base64 data is required" },
-          { status: 400 }
-        );
+      const { fileBase64, mimeType = "application/pdf", fileName, accountId, currency = defaultCurrency } = body;
+      if (typeof fileBase64 !== "string" || !fileBase64.trim()) {
+        return NextResponse.json({ success: false, error: "File data is required" }, { status: 400 });
       }
 
-      // Accurately resolve MIME type (guard against mobile browser application/octet-stream)
-      let resolvedMime = (mimeType || "").toLowerCase();
-      const lowerName = (fileName || "").toLowerCase();
-      if (lowerName.endsWith(".pdf") || fileBase64.startsWith("JVBERi0")) {
-        resolvedMime = "application/pdf";
-      } else if (lowerName.endsWith(".png") || fileBase64.startsWith("iVBORw0KGgo")) {
-        resolvedMime = "image/png";
-      } else if (lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg") || fileBase64.startsWith("/9j/")) {
-        resolvedMime = "image/jpeg";
-      } else if (resolvedMime.includes("pdf") || resolvedMime.includes("octet-stream") || !resolvedMime) {
-        resolvedMime = "application/pdf";
-      }
+      const lowerName = String(fileName || "").toLowerCase();
+      let resolvedMime = String(mimeType || "").toLowerCase();
+      if (lowerName.endsWith(".csv")) resolvedMime = "text/csv";
+      else if (lowerName.endsWith(".txt") || lowerName.endsWith(".tsv")) resolvedMime = "text/plain";
+      else if (lowerName.endsWith(".json")) resolvedMime = "application/json";
+      else if (lowerName.endsWith(".webp")) resolvedMime = "image/webp";
+      else if (lowerName.endsWith(".pdf") || fileBase64.startsWith("JVBERi0")) resolvedMime = "application/pdf";
+      else if (lowerName.endsWith(".png") || fileBase64.startsWith("iVBORw0KGgo")) resolvedMime = "image/png";
+      else if (lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg") || fileBase64.startsWith("/9j/")) resolvedMime = "image/jpeg";
+      else if (!resolvedMime || resolvedMime.includes("octet-stream")) resolvedMime = "application/pdf";
 
-      // Fetch accounts for prompt context and matching
       const accounts = await db.account.findMany({
+        where: { isArchived: false },
         select: { id: true, name: true, type: true },
       });
 
-      // Universal AI File & Image Analyzer (Auto-detects Single Receipt vs Multi-row Statement vs Todo/Note)
       let statement;
       try {
         const smartDoc = await analyzeUniversalFileWithAI(
@@ -88,61 +89,47 @@ export async function POST(request: NextRequest) {
           accounts
         );
 
-        // Case A: Single Receipt / Payment Transfer Slip -> Auto-save transaction to Ledger!
+        // Case A: Single Receipt -> Atomic ledger write
         if (smartDoc.docType === "RECEIPT_SINGLE" && smartDoc.receipt && smartDoc.receipt.totalAmount > 0) {
           const r = smartDoc.receipt;
           const itemsDesc =
-            r.items && r.items.length > 0
-              ? ` (${r.items.slice(0, 3).map((i) => i.name).join(", ")})`
-              : "";
-          const savedTx = await db.transaction.create({
-            data: {
-              amount: r.totalAmount,
-              type: "EXPENSE",
-              category: r.category || "Shopping & Groceries",
-              description: `${r.merchant}${itemsDesc}`,
-              source: "RECEIPT_OCR",
-              rawInput: `[Receipt Scan] ${r.merchant} | Items: ${r.items.map((i) => `${i.name} (${i.price})`).join(", ")}`,
-              currency: r.currency || currency,
-              accountId: accountId || null,
-              date: r.date ? new Date(r.date) : new Date(),
-            },
+            r.items?.length > 0 ? ` (${r.items.slice(0, 3).map((i) => i.name).join(", ")})` : "";
+          const savedTx = await createLedgerTransaction({
+            amount: r.totalAmount,
+            type: "EXPENSE",
+            category: r.category || "Shopping & Groceries",
+            description: `${r.merchant}${itemsDesc}`,
+            source: "RECEIPT_OCR",
+            rawInput: `[Receipt Scan] ${r.merchant}`,
+            currency: r.currency || currency,
+            accountId: accountId || null,
+            date: parseUserDate(r.date, new Date()) || new Date(),
           });
-
-          if (accountId) {
-            await db.account
-              .update({
-                where: { id: accountId },
-                data: { balance: { decrement: r.totalAmount } },
-              })
-              .catch(() => {});
-          }
 
           return NextResponse.json({
             success: true,
             docType: "RECEIPT_SINGLE",
             receipt: r,
             transaction: savedTx,
-            message: `🧾 已自动识别小票并记入账本：${r.merchant} (${r.currency || currency} ${r.totalAmount.toFixed(2)}) [${r.category}]`,
+            message: `🧾 已自动识别小票并记入账本：${r.merchant} (${formatCurrency(r.totalAmount, r.currency || currency)}) [${r.category}]`,
           });
         }
 
-        // Case B: Image/File of Notes or To-Do list -> Auto-save Note / Todos!
+        // Case B: Todo / Note image or text file
         if (smartDoc.docType === "TODO_OR_NOTE") {
           const createdTodos = [];
-          if (Array.isArray(smartDoc.todos) && smartDoc.todos.length > 0) {
-            for (const td of smartDoc.todos) {
-              if (td.title) {
-                const savedTd = await db.todoTask.create({
+          for (const td of Array.isArray(smartDoc.todos) ? smartDoc.todos : []) {
+            if (td.title) {
+              createdTodos.push(
+                await db.todoTask.create({
                   data: {
                     title: td.title,
                     priority: td.priority || "MEDIUM",
                     status: "PENDING",
-                    dueDate: td.dueDate ? new Date(td.dueDate) : null,
+                    dueDate: parseUserDate(td.dueDate),
                   },
-                });
-                createdTodos.push(savedTd);
-              }
+                })
+              );
             }
           }
 
@@ -165,39 +152,27 @@ export async function POST(request: NextRequest) {
             todos: createdTodos,
             message:
               createdTodos.length > 0
-                ? `📋 已从图片/文件中自动提取并创建 ${createdTodos.length} 项待办任务！`
-                : `📝 已识别图片/文件内容并保存至便签：“${savedNote?.title}”！`,
+                ? `📋 已提取并创建 ${createdTodos.length} 项待办任务`
+                : `📝 已保存便签：“${savedNote?.title}”`,
           });
         }
 
-        // Case C: Multi-row Bank Statement / CSV -> Continue with full DB reconciliation
+        // Case C: Multi-row Statement
         statement =
           smartDoc.statement ||
-          (await parseBankStatementWithAI(
-            fileBase64,
-            resolvedMime,
-            userApiKey,
-            currency,
-            accounts
-          ));
+          (await parseBankStatementWithAI(fileBase64, resolvedMime, userApiKey, currency, accounts));
       } catch (parseErr: any) {
-        return NextResponse.json({
-          success: false,
-          error: parseErr.message || "Failed to parse document",
-        }, { status: 400 });
+        return NextResponse.json(
+          { success: false, error: parseErr.message || "Failed to parse document" },
+          { status: 400 }
+        );
       }
 
       if (!statement.transactions || statement.transactions.length === 0) {
         return NextResponse.json({
           success: true,
           statement,
-          summary: {
-            totalStatementTransactions: 0,
-            matchedCount: 0,
-            discrepancyCount: 0,
-            missingCount: 0,
-            ambiguousCount: 0,
-          },
+          summary: { totalStatementTransactions: 0, matchedCount: 0, discrepancyCount: 0, missingCount: 0, ambiguousCount: 0 },
           matched: [],
           discrepancies: [],
           missing: [],
@@ -206,93 +181,45 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      // Determine date range to query DB
-      let minDate = new Date();
-      let maxDate = new Date(1970, 0, 1);
-
+      // Safely compute min/max date window from valid statement dates
+      let minDate: Date | null = null;
+      let maxDate: Date | null = null;
       for (const t of statement.transactions) {
-        const d = new Date(t.date);
-        if (!isNaN(d.getTime())) {
-          if (d < minDate) minDate = d;
-          if (d > maxDate) maxDate = d;
-        }
+        const d = parseUserDate(t.date);
+        if (!d) continue;
+        if (!minDate || d < minDate) minDate = d;
+        if (!maxDate || d > maxDate) maxDate = d;
       }
+      const fallbackDate = new Date();
+      const rangeStart = new Date((minDate || fallbackDate).getTime() - 4 * 24 * 60 * 60 * 1000);
+      const rangeEnd = new Date((maxDate || fallbackDate).getTime() + 4 * 24 * 60 * 60 * 1000);
 
-      // Buffer +- 3 days for bank processing / settlement delays
-      const rangeStart = new Date(minDate);
-      rangeStart.setDate(rangeStart.getDate() - 3);
-      rangeStart.setHours(0, 0, 0, 0);
-
-      const rangeEnd = new Date(maxDate);
-      rangeEnd.setDate(rangeEnd.getDate() + 3);
-      rangeEnd.setHours(23, 59, 59, 999);
-
-      // Query database transactions in window
-      const whereClause: any = {
-        date: {
-          gte: rangeStart,
-          lte: rangeEnd,
-        },
-      };
-      if (accountId) {
-        whereClause.OR = [{ accountId: accountId }, { toAccountId: accountId }];
-      }
+      const whereClause: any = { date: { gte: rangeStart, lte: rangeEnd } };
+      if (accountId) whereClause.OR = [{ accountId }, { toAccountId: accountId }];
 
       const dbTransactions = await db.transaction.findMany({
         where: whereClause,
-        include: {
-          account: true,
-        },
+        include: { account: true },
         orderBy: { date: "asc" },
       });
 
       const matchedDbIds = new Set<string>();
-
-      const matched: Array<{
-        statementTx: ExtractedStatementTransaction;
-        dbTx: {
-          id: string;
-          date: string;
-          amount: number;
-          description: string;
-          category: string;
-          subCategory?: string | null;
-          accountName?: string | null;
-        };
-      }> = [];
-
-      const discrepancies: Array<{
-        statementTx: ExtractedStatementTransaction;
-        dbTx: {
-          id: string;
-          date: string;
-          amount: number;
-          description: string;
-          category: string;
-          subCategory?: string | null;
-          accountName?: string | null;
-        };
-        difference: number;
-      }> = [];
-
+      const matched: any[] = [];
+      const discrepancies: any[] = [];
       const missing: ExtractedStatementTransaction[] = [];
       const ambiguous: ExtractedStatementTransaction[] = [];
+      const stmtCurrency = statement.currency || currency;
 
-      // Reconcile statement transactions
       for (const stmtTx of statement.transactions) {
-        const stmtDate = new Date(stmtTx.date);
+        const stmtDate = parseUserDate(stmtTx.date, fallbackDate) || fallbackDate;
 
-        // Step A: Look for exact or strong match (same type, same amount within +-0.05, date within 3 days)
-        let exactMatch = dbTransactions.find((dbTx) => {
+        const exactMatch = dbTransactions.find((dbTx) => {
           if (matchedDbIds.has(dbTx.id)) return false;
           if (dbTx.type !== stmtTx.type) return false;
-          const amtDiff = Math.abs(dbTx.amount - stmtTx.amount);
-          if (amtDiff > 0.05) return false;
-
-          const daysDiff = Math.abs(
-            (new Date(dbTx.date).getTime() - stmtDate.getTime()) / (1000 * 60 * 60 * 24)
-          );
-          return daysDiff <= 3;
+          if (dbTx.currency && stmtCurrency && dbTx.currency !== stmtCurrency) return false;
+          if (Math.abs(toMoneyNumber(dbTx.amount) - stmtTx.amount) > 0.05) return false;
+          const daysDiff = Math.abs(dbTx.date.getTime() - stmtDate.getTime()) / (1000 * 60 * 60 * 24);
+          return daysDiff <= 3.5;
         });
 
         if (exactMatch) {
@@ -301,8 +228,8 @@ export async function POST(request: NextRequest) {
             statementTx: stmtTx,
             dbTx: {
               id: exactMatch.id,
-              date: exactMatch.date.toISOString().split("T")[0],
-              amount: exactMatch.amount,
+              date: toMytDateString(exactMatch.date),
+              amount: toMoneyNumber(exactMatch.amount),
               description: exactMatch.description || "Transaction",
               category: exactMatch.category,
               subCategory: exactMatch.subCategory,
@@ -312,15 +239,11 @@ export async function POST(request: NextRequest) {
           continue;
         }
 
-        // Step B: Look for amount discrepancy (similar merchant/description within +-3 days, different amount)
-        let discMatch = dbTransactions.find((dbTx) => {
+        const discMatch = dbTransactions.find((dbTx) => {
           if (matchedDbIds.has(dbTx.id)) return false;
           if (dbTx.type !== stmtTx.type) return false;
-          const daysDiff = Math.abs(
-            (new Date(dbTx.date).getTime() - stmtDate.getTime()) / (1000 * 60 * 60 * 24)
-          );
-          if (daysDiff > 3) return false;
-
+          const daysDiff = Math.abs(dbTx.date.getTime() - stmtDate.getTime()) / (1000 * 60 * 60 * 24);
+          if (daysDiff > 3.5) return false;
           return (
             areDescriptionsSimilar(dbTx.description || "", stmtTx.description) ||
             areDescriptionsSimilar(dbTx.description || "", stmtTx.rawNarration)
@@ -328,31 +251,26 @@ export async function POST(request: NextRequest) {
         });
 
         if (discMatch) {
+          const discDbAmount = toMoneyNumber(discMatch.amount);
           matchedDbIds.add(discMatch.id);
           discrepancies.push({
             statementTx: stmtTx,
             dbTx: {
               id: discMatch.id,
-              date: discMatch.date.toISOString().split("T")[0],
-              amount: discMatch.amount,
+              date: toMytDateString(discMatch.date),
+              amount: discDbAmount,
               description: discMatch.description || "Transaction",
               category: discMatch.category,
               subCategory: discMatch.subCategory,
               accountName: discMatch.account?.name,
             },
-            difference: Number((stmtTx.amount - discMatch.amount).toFixed(2)),
+            difference: roundMoney(stmtTx.amount - discDbAmount),
           });
           continue;
         }
 
-        // Step C: If transaction is marked ambiguous by Gemini (e.g. unclear DuitNow/FPX)
-        if (stmtTx.isAmbiguous) {
-          ambiguous.push(stmtTx);
-          continue;
-        }
-
-        // Step D: Missing from DB history
-        missing.push(stmtTx);
+        if (stmtTx.isAmbiguous) ambiguous.push(stmtTx);
+        else missing.push(stmtTx);
       }
 
       return NextResponse.json({
@@ -361,7 +279,7 @@ export async function POST(request: NextRequest) {
           bankName: statement.bankName,
           accountNumber: statement.accountNumber,
           statementPeriod: statement.statementPeriod,
-          currency: statement.currency,
+          currency: stmtCurrency,
           totalDebit: statement.totalDebit,
           totalCredit: statement.totalCredit,
         },
@@ -379,206 +297,159 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // 2. BATCH_IMPORT: Create missing transactions
+    // 2. BATCH_IMPORT (Atomic + dedup guard against double-click imports)
     if (action === "BATCH_IMPORT") {
       const { items, accountId } = body;
       if (!Array.isArray(items) || items.length === 0) {
-        return NextResponse.json(
-          { success: false, error: "No items provided to import" },
-          { status: 400 }
-        );
+        return NextResponse.json({ success: false, error: "No items provided" }, { status: 400 });
       }
 
-      // Filter valid items upfront
-      const validItems = items.filter((item: any) => Math.abs(Number(item.amount) || 0) > 0);
+      let importedCount = 0;
+      let skippedCount = 0;
 
-      // Phase 1: create all transactions in parallel
-      await Promise.all(
-        validItems.map((item: any) => {
-          const numAmount = Math.abs(Number(item.amount));
-          const txType =
-            item.type === "INCOME" ? "INCOME" : item.type === "TRANSFER" ? "TRANSFER" : "EXPENSE";
-          return db.transaction.create({
-            data: {
-              amount: numAmount,
-              type: txType,
-              category: item.category || "Other",
-              subCategory: item.subCategory || null,
-              description: item.description?.trim() || "Statement Transaction",
-              rawInput: item.rawNarration || item.description || null,
-              source: "AI_STATEMENT",
-              currency: item.currency || "MYR",
-              accountId: item.accountId || accountId || null,
-              date: new Date(item.date || new Date()),
-            },
-          });
-        })
-      );
+      for (const item of items) {
+        const amt = parsePositiveAmount(item?.amount);
+        if (amt === null) continue;
 
-      // Phase 2: batch balance adjustments grouped by accountId
-      type BalanceDelta = { increment?: number; decrement?: number };
-      const balanceMap = new Map<string, { inc: number; dec: number }>();
-      for (const item of validItems) {
-        const targetId = item.accountId || accountId;
-        if (!targetId) continue;
-        const numAmount = Math.abs(Number(item.amount));
         const txType =
-          item.type === "INCOME" ? "INCOME" : item.type === "TRANSFER" ? "TRANSFER" : "EXPENSE";
-        if (!balanceMap.has(targetId)) balanceMap.set(targetId, { inc: 0, dec: 0 });
-        const entry = balanceMap.get(targetId)!;
-        if (txType === "EXPENSE") entry.dec += numAmount;
-        else if (txType === "INCOME") entry.inc += numAmount;
-      }
+          item.type === "INCOME" ? "INCOME" : item.type === "TRANSFER" && item.toAccountId ? "TRANSFER" : "EXPENSE";
+        const txDate = parseUserDate(item.date, new Date()) || new Date();
+        const desc = String(item.description || "").trim() || "Statement Transaction";
 
-      await Promise.all(
-        Array.from(balanceMap.entries()).map(([id, { inc, dec }]) => {
-          const netDelta = inc - dec;
-          const data: BalanceDelta =
-            netDelta >= 0 ? { increment: netDelta } : { decrement: -netDelta };
-          return db.account.update({ where: { id }, data: { balance: data } }).catch(() => {});
-        })
-      );
+        // Idempotency guard: skip if an identical AI_STATEMENT record was created in the last 10 minutes
+        const dup = await db.transaction.findFirst({
+          where: {
+            source: "AI_STATEMENT",
+            amount: amt,
+            description: desc,
+            createdAt: { gte: new Date(Date.now() - 10 * 60 * 1000) },
+          },
+          select: { id: true },
+        });
+        if (dup) {
+          skippedCount += 1;
+          continue;
+        }
+
+        await createLedgerTransaction({
+          amount: amt,
+          type: txType,
+          category: item.category || "Other",
+          subCategory: item.subCategory || null,
+          description: desc,
+          rawInput: item.rawNarration || desc,
+          source: "AI_STATEMENT",
+          currency: item.currency || defaultCurrency,
+          accountId: item.accountId || accountId || null,
+          toAccountId: txType === "TRANSFER" ? item.toAccountId || null : null,
+          date: txDate,
+        });
+        importedCount += 1;
+      }
 
       return NextResponse.json({
         success: true,
-        message: `成功批量导入 ${validItems.length} 笔账单交易！`,
-        importedCount: validItems.length,
+        importedCount,
+        skippedCount,
+        message:
+          skippedCount > 0
+            ? `已导入 ${importedCount} 笔交易（跳过 ${skippedCount} 笔重复记录）。`
+            : `成功批量导入 ${importedCount} 笔账单交易！`,
       });
     }
 
-    // 3. APPLY_DISCREPANCY: Fix amount differences
+    // 3. APPLY_DISCREPANCY (Atomic via updateLedgerTransaction — works for EXPENSE, INCOME, and TRANSFER!)
     if (action === "APPLY_DISCREPANCY") {
-      const { transactionId, newAmount, newDescription, updateBalance = true } = body;
-
-      if (!transactionId || newAmount === undefined) {
+      const { transactionId, newAmount, newDescription } = body;
+      const targetAmount = parsePositiveAmount(newAmount);
+      if (!transactionId || targetAmount === null) {
         return NextResponse.json(
-          { success: false, error: "transactionId and newAmount are required" },
+          { success: false, error: "Valid transactionId and positive newAmount are required" },
           { status: 400 }
         );
       }
 
-      const existing = await db.transaction.findUnique({
-        where: { id: transactionId },
+      const updated = await updateLedgerTransaction({
+        id: String(transactionId),
+        amount: targetAmount,
+        ...(typeof newDescription === "string" && newDescription.trim()
+          ? { description: newDescription.trim() }
+          : {}),
       });
-
-      if (!existing) {
-        return NextResponse.json(
-          { success: false, error: "Transaction not found" },
-          { status: 404 }
-        );
-      }
-
-      const oldAmount = existing.amount;
-      const targetAmount = Math.abs(Number(newAmount));
-      const amountDiff = targetAmount - oldAmount;
-
-      const updated = await db.transaction.update({
-        where: { id: transactionId },
-        data: {
-          amount: targetAmount,
-          ...(newDescription ? { description: newDescription.trim() } : {}),
-        },
-      });
-
-      // Update account balance difference
-      if (updateBalance && existing.accountId && amountDiff !== 0) {
-        if (existing.type === "EXPENSE") {
-          // e.g. amount increased by 5 => balance decrements by 5
-          await db.account.update({
-            where: { id: existing.accountId },
-            data: { balance: { decrement: amountDiff } },
-          }).catch(() => {});
-        } else if (existing.type === "INCOME") {
-          // e.g. amount increased by 5 => balance increments by 5
-          await db.account.update({
-            where: { id: existing.accountId },
-            data: { balance: { increment: amountDiff } },
-          }).catch(() => {});
-        }
-      }
 
       return NextResponse.json({
         success: true,
-        message: `已同步更新交易金额为 RM ${targetAmount.toFixed(2)}！`,
+        message: `已同步更新金额为 ${formatCurrency(updated.amount, updated.currency)}！`,
         transaction: updated,
       });
     }
 
-    // 4. RESOLVE_CLARIFICATION: User answered ambiguous transaction in chat
+    // 4. RESOLVE_CLARIFICATION (Atomic via createLedgerTransaction)
     if (action === "RESOLVE_CLARIFICATION") {
       const { item, userExplanation, accountId } = body;
-
-      if (!item || !userExplanation) {
+      if (!item || typeof userExplanation !== "string" || !userExplanation.trim()) {
         return NextResponse.json(
-          { success: false, error: "Item and userExplanation are required" },
+          { success: false, error: "Item and explanation are required" },
           { status: 400 }
         );
       }
 
-      // Analyze user's clarification text with AI (userApiKey already resolved at handler top)
       const accounts = await db.account.findMany({
+        where: { isArchived: false },
         select: { id: true, name: true, type: true },
       });
 
+      const itemCurrency = item.currency || defaultCurrency;
       const parsed = await parseTextWithAI(
         `针对这笔账单交易（金额：${item.amount}，原描述：${item.rawNarration || item.description}），用户补充说明：${userExplanation}`,
         userApiKey,
-        item.currency || "MYR",
+        itemCurrency,
         accounts
       );
 
-      const numAmount = Math.abs(Number(item.amount) || parsed.amount || 0);
+      const numAmount = parsePositiveAmount(item.amount) ?? parsePositiveAmount(parsed.amount);
+      if (numAmount === null) {
+        return NextResponse.json({ success: false, error: "Valid positive amount required" }, { status: 400 });
+      }
+
       const txType =
-        item.type === "INCOME" ? "INCOME" : item.type === "TRANSFER" ? "TRANSFER" : "EXPENSE";
+        item.type === "INCOME"
+          ? "INCOME"
+          : (item.type === "TRANSFER" || parsed.type === "TRANSFER") &&
+            (parsed.accountId || accountId || item.accountId) &&
+            (parsed.toAccountId || item.toAccountId)
+          ? "TRANSFER"
+          : "EXPENSE";
 
       const finalCategory = parsed.category || item.category || "Other";
-      const finalSubCategory = parsed.subCategory || item.subCategory || null;
-      const finalDescription =
-        parsed.description || `${item.description} (${userExplanation})`;
+      const finalDescription = parsed.description || `${item.description} (${userExplanation.trim()})`;
 
-      const createdTx = await db.transaction.create({
-        data: {
-          amount: numAmount,
-          type: txType,
-          category: finalCategory,
-          subCategory: finalSubCategory,
-          description: finalDescription,
-          rawInput: `${item.rawNarration || item.description} | 补充: ${userExplanation}`,
-          source: "AI_STATEMENT",
-          currency: item.currency || "MYR",
-          accountId: parsed.accountId || accountId || item.accountId || null,
-          date: new Date(item.date || new Date()),
-        },
+      const createdTx = await createLedgerTransaction({
+        amount: numAmount,
+        type: txType,
+        category: finalCategory,
+        subCategory: parsed.subCategory || item.subCategory || null,
+        description: finalDescription,
+        rawInput: `${item.rawNarration || item.description} | 补充: ${userExplanation.trim()}`,
+        source: "AI_STATEMENT",
+        currency: itemCurrency,
+        accountId: parsed.accountId || accountId || item.accountId || null,
+        toAccountId: txType === "TRANSFER" ? parsed.toAccountId || item.toAccountId || null : null,
+        date: parseUserDate(item.date, new Date()) || new Date(),
       });
-
-      const targetAccountId = parsed.accountId || accountId || item.accountId;
-      if (targetAccountId) {
-        if (txType === "EXPENSE") {
-          await db.account.update({
-            where: { id: targetAccountId },
-            data: { balance: { decrement: numAmount } },
-          }).catch(() => {});
-        } else if (txType === "INCOME") {
-          await db.account.update({
-            where: { id: targetAccountId },
-            data: { balance: { increment: numAmount } },
-          }).catch(() => {});
-        }
-      }
 
       return NextResponse.json({
         success: true,
-        message: `已为您补全并记录：${finalDescription} (RM ${numAmount.toFixed(2)})，分类：${finalCategory}！`,
+        message: `已补全并记录：${finalDescription} (${formatCurrency(numAmount, itemCurrency)})，分类：${finalCategory}`,
         transaction: createdTx,
       });
     }
 
     return NextResponse.json({ success: false, error: "Invalid action" }, { status: 400 });
-  } catch (error: any) {
-    console.error("Statement reconciliation API error:", error);
-    return NextResponse.json(
-      { success: false, error: error.message || "Failed to process reconciliation" },
-      { status: 500 }
-    );
+  } catch (error) {
+    if (error instanceof LedgerValidationError) {
+      return NextResponse.json({ success: false, error: error.message }, { status: error.status });
+    }
+    return handleApiError(error, "Failed to process reconciliation");
   }
 }

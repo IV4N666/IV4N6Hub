@@ -2,17 +2,10 @@
 
 import React from "react";
 import Link from "next/link";
-import {
-  Wallet,
-  Landmark,
-  Smartphone,
-  CreditCard,
-  TrendingUp,
-  Vault,
-  ChevronRight,
-} from "lucide-react";
-import { Account, AccountType } from "@/lib/types";
+import { Vault, ChevronRight } from "lucide-react";
+import { Account } from "@/lib/types";
 import { formatCurrency, ACCOUNT_TYPE_META } from "@/lib/category-meta";
+import { renderAccountIcon } from "@/components/finance/SharedBadges";
 
 interface AccountBalanceGridProps {
   accounts: Account[];
@@ -23,23 +16,6 @@ interface AccountBalanceGridProps {
   };
   currency: string;
 }
-
-const getAccountIcon = (type: AccountType) => {
-  switch (type) {
-    case "CASH":
-      return Wallet;
-    case "BANK":
-      return Landmark;
-    case "E_WALLET":
-      return Smartphone;
-    case "CREDIT_CARD":
-      return CreditCard;
-    case "INVESTMENT":
-      return TrendingUp;
-    default:
-      return Vault;
-  }
-};
 
 export const AccountBalanceGrid: React.FC<AccountBalanceGridProps> = ({
   accounts,
@@ -121,44 +97,51 @@ export const AccountBalanceGrid: React.FC<AccountBalanceGridProps> = ({
       </div>
 
       {/* Account Cards Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {accounts.map((acc) => {
-          const Icon = getAccountIcon(acc.type);
-          const meta = ACCOUNT_TYPE_META[acc.type] || ACCOUNT_TYPE_META.BANK;
-          const isNegative = acc.balance < 0;
+      {accounts.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-slate-800 bg-[#111827] p-6 text-center text-xs text-slate-400">
+          No accounts yet.{" "}
+          <Link href="/accounts" className="text-blue-400 font-semibold hover:underline">
+            Add your first bank or wallet →
+          </Link>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {accounts.map((acc) => {
+            const meta = ACCOUNT_TYPE_META[acc.type] || ACCOUNT_TYPE_META.BANK;
+            const isNegative = acc.balance < 0;
 
-          return (
-            <div
-              key={acc.id}
-              className="group relative overflow-hidden rounded-xl border border-slate-800 bg-[#111827] p-4 transition-colors hover:border-slate-700"
-            >
-              <div className="flex items-center justify-between">
-                <Icon
-                  className="h-4 w-4"
-                  style={{ color: acc.color || meta.defaultColor }}
-                  aria-hidden="true"
-                />
-                <span className="text-[11px] font-medium text-slate-400">
-                  {meta.label}
-                </span>
-              </div>
+            return (
+              <Link
+                key={acc.id}
+                href={`/transactions?accountId=${acc.id}`}
+                className="group relative overflow-hidden rounded-xl border border-slate-800 bg-[#111827] p-4 transition-colors hover:border-blue-500/40 block"
+              >
+                <div className="flex items-center justify-between">
+                  <span style={{ color: acc.color || meta.defaultColor }} aria-hidden="true">
+                    {renderAccountIcon(acc.type, "h-4 w-4")}
+                  </span>
+                  <span className="text-[11px] font-medium text-slate-400">
+                    {meta.label}
+                  </span>
+                </div>
 
-              <div className="mt-2.5">
-                <h4 className="text-xs font-medium text-slate-300 truncate">
-                  {acc.name}
-                </h4>
-                <p
-                  className={`mt-1 text-lg font-bold tracking-tight font-mono tabular-nums ${
-                    isNegative ? "text-rose-400" : "text-white"
-                  }`}
-                >
-                  {formatCurrency(acc.balance, acc.currency || currency)}
-                </p>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+                <div className="mt-2.5">
+                  <h4 className="text-xs font-medium text-slate-300 truncate group-hover:text-white">
+                    {acc.name}
+                  </h4>
+                  <p
+                    className={`mt-1 text-lg font-bold tracking-tight font-mono tabular-nums ${
+                      isNegative ? "text-rose-400" : "text-white"
+                    }`}
+                  >
+                    {formatCurrency(acc.balance, acc.currency || currency)}
+                  </p>
+                </div>
+              </Link>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };

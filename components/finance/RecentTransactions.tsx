@@ -5,17 +5,13 @@ import Link from "next/link";
 import { Transaction } from "@/lib/types";
 import { formatCurrency, getCategoryMeta } from "@/lib/category-meta";
 import {
-  Mic,
-  MessageSquare,
-  Globe,
   ArrowUpRight,
   ArrowDownLeft,
   ArrowRightLeft,
   ChevronRight,
-  Camera,
-  Repeat,
   Wallet,
 } from "lucide-react";
+import { SourceBadge } from "@/components/finance/SharedBadges";
 import { format } from "date-fns";
 
 interface RecentTransactionsProps {
@@ -30,48 +26,6 @@ export const RecentTransactions: React.FC<RecentTransactionsProps> = ({
   onOpenAddModal,
 }) => {
   const recent = transactions.slice(0, 7);
-
-  const getSourceBadge = (source: string) => {
-    switch (source) {
-      case "AI_VOICE":
-      case "WHATSAPP_VOICE":
-        return (
-          <span className="flex items-center gap-1 rounded-md bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-purple-300 border border-purple-500/30">
-            <Mic className="h-3 w-3 text-purple-400" />
-            <span>AI Voice</span>
-          </span>
-        );
-      case "AI_CHAT":
-      case "WHATSAPP_TEXT":
-        return (
-          <span className="flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 border border-emerald-500/30">
-            <MessageSquare className="h-3 w-3 text-emerald-400" />
-            <span>AI Chat</span>
-          </span>
-        );
-      case "RECEIPT_OCR":
-        return (
-          <span className="flex items-center gap-1 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 border border-amber-500/30">
-            <Camera className="h-3 w-3 text-amber-400" />
-            <span>OCR</span>
-          </span>
-        );
-      case "RECURRING":
-        return (
-          <span className="flex items-center gap-1 rounded-md bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300 border border-indigo-500/30">
-            <Repeat className="h-3 w-3 text-indigo-400" />
-            <span>Auto-Bill</span>
-          </span>
-        );
-      default:
-        return (
-          <span className="flex items-center gap-1 rounded-md bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-blue-300 border border-blue-500/30">
-            <Globe className="h-3 w-3 text-blue-400" />
-            <span>Web</span>
-          </span>
-        );
-    }
-  };
 
   return (
     <div className="glass-card rounded-2xl p-3.5 sm:p-5 border border-slate-800/80 overflow-hidden min-w-0">
@@ -140,7 +94,7 @@ export const RecentTransactions: React.FC<RecentTransactionsProps> = ({
                       <span className="text-xs sm:text-sm font-semibold text-white truncate min-w-0 flex-1">
                         {tx.description || tx.category}
                       </span>
-                      <span className="shrink-0">{getSourceBadge(tx.source)}</span>
+                      <span className="shrink-0"><SourceBadge source={tx.source} compact /></span>
                       {tx.subCategory && (
                         <span className="hidden sm:inline-flex rounded-md bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300 shrink-0">
                           {tx.subCategory}
@@ -158,6 +112,7 @@ export const RecentTransactions: React.FC<RecentTransactionsProps> = ({
                             className="h-1.5 w-1.5 sm:h-2 sm:w-2 rounded-full shrink-0"
                             style={{ backgroundColor: meta.color }}
                           />
+                          <span className="truncate max-w-[110px] sm:max-w-none">{tx.category}</span>
                           {tx.account ? (
                             <span className="inline-flex items-center gap-1 rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-300 border border-slate-700/60 truncate max-w-[110px] sm:max-w-none">
                               <Wallet className="h-3 w-3 text-slate-400 shrink-0" aria-hidden="true" />
